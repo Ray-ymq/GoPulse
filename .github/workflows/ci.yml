@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      has_modules: ${{ steps.plan.outputs.has_modules }}
+      matrix: ${{ steps.pr_plan.outputs.matrix || steps.plan.outputs.matrix }}
+      has_modules: ${{ steps.pr_plan.outputs.has_modules || steps.plan.outputs.has_modules }}
       labels: ${{ steps.pr_plan.outputs.labels || steps.plan.outputs.labels }}
       known_labels: ${{ steps.pr_plan.outputs.known_labels || steps.plan.outputs.known_labels }}
       head_sha: ${{ steps.pr_plan.outputs.head_sha || steps.plan.outputs.head_sha }}
@@ -70,6 +70,8 @@ jobs:
         run: make check-commits
       - name: 检查产品版本一致性和每个新增提交的版本变化
         run: make check-versions
+      - name: 检查开发分支名称与产品版本一致
+        run: python3 tools/ci/branches.py ci
 
   check:
     name: Check (${{ matrix.module }})
@@ -143,9 +145,14 @@ jobs:
           MODULE: ${{ matrix.module }}
         run: make ci-test MODULE="$MODULE"
 
+  frontend:
+    name: Frontend
+    if: github.event_name != 'push' || github.event.deleted != true
+    uses: ./.github/workflows/frontend.yml
+
   result:
     name: CI result
-    needs: [plan, commits, check, build, test]
+    needs: [plan, commits, check, build, test, frontend]
     if: always() && (github.event_name != 'push' || github.event.deleted != true)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -154,6 +161,7 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           COMMITS_RESULT: ${{ needs.commits.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
           HAS_MODULES: ${{ needs.plan.outputs.has_modules }}
           CHECK_RESULT: ${{ needs.check.result }}
           BUILD_RESULT: ${{ needs.build.result }}
@@ -162,6 +170,7 @@ jobs:
           set -euo pipefail
           [[ "$PLAN_RESULT" == success ]]
           [[ "$COMMITS_RESULT" == success ]]
+          [[ "$FRONTEND_RESULT" == success ]]
           case "$HAS_MODULES" in
             true) expected=success ;;
             false) expected=skipped ;;
@@ -303,7 +312,7 @@ jobs:
               '该记录只验证本次 push 选中的模块。PR 会按完整文件差异自动选择模块并同步 `ci:*` 标签；仅文档或前端改动使用 `ci:none`。',
               '',
               '## 影响与风险',
-              '尚未完成人工风险评估。维护者需核对兼容性、迁移及回滚要求，并按最终改动更新本说明。',
+              'develop/x.y.z 分支在 CI 通过且满足分支保护条件后自动合并。合并保留原提交；本流程不发布、不删除分支。兼容性、迁移及回滚要求以具体改动为准。',
             ].join('\n');
             if (await currentHead() !== headSha) {
               core.info('分支已删除或已有新提交，跳过本次创建。');
@@ -332,3 +341,65 @@ jobs:
               throw error;
             }
             await syncLabels(created);
+
+  auto_merge:
+    name: Merge development pull request
+    needs: [result, auto_pr]
+    if: >-
+      (github.event_name == 'push' && github.event.deleted != true &&
+       startsWith(github.ref, 'refs/heads/develop/')) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'develop/'))
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Merge tested commit or enable auto-merge
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const isPR = context.eventName === 'pull_request';
+            const eventPR = context.payload.pull_request;
+            const branch = isPR ? eventPR.head.ref : context.ref.replace(/^refs\/heads\//, '');
+            const headSha = isPR ? eventPR.head.sha : context.sha;
+            const base = context.payload.repository.default_branch;
+            if (!/^develop\/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(branch) ||
+                (isPR && (eventPR.head.repo.full_name !== `${owner}/${repo}` || eventPR.base.ref !== base))) {
+              core.info('此分支不参与自动合并。');
+              return;
+            }
+            const {data: candidates} = await github.rest.pulls.list({
+              owner, repo, state: 'open', head: `${owner}:${branch}`, base, per_page: 1,
+            });
+            if (!candidates.length) {
+              core.info('没有待合并的 PR。');
+              return;
+            }
+            const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: candidates[0].number});
+            if (pr.state !== 'open' || pr.draft || pr.head.sha !== headSha ||
+                pr.head.ref !== branch || pr.head.repo?.full_name !== `${owner}/${repo}` || pr.base.ref !== base) {
+              core.info('PR 状态或提交已变化，跳过本次合并。');
+              return;
+            }
+            if (pr.mergeable_state === 'dirty') {
+              core.info('PR 存在合并冲突，等待修复。');
+              return;
+            }
+            if (['clean', 'unstable'].includes(pr.mergeable_state)) {
+              const {data: merged} = await github.rest.pulls.merge({
+                owner, repo, pull_number: pr.number, sha: headSha, merge_method: 'merge',
+              });
+              if (!merged.merged) throw new Error(`PR 未合并：${merged.message}`);
+              core.info(`已合并 PR #${pr.number}：${merged.sha}`);
+            } else if (!pr.auto_merge) {
+              await github.graphql(`mutation($id: ID!) {
+                enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE}) {
+                  pullRequest { number }
+                }
+              }`, {id: pr.node_id});
+              core.info(`PR #${pr.number} 已启用自动合并，等待分支保护条件满足。`);
+            }

@@ -25,7 +25,6 @@ const (
 // ProtectionConfig is deliberately static. It is loaded once with the
 // process configuration and is never consulted per request.
 type ProtectionConfig struct {
-	RateLimitEnabled          bool
 	RateLimitOperationTimeout time.Duration
 	LocalMaxIdentities        int
 	ResourceAuth              int
@@ -39,10 +38,6 @@ type ProtectionConfig struct {
 
 func loadProtectionConfig(lookup LookupFunc, redisTimeout time.Duration) (ProtectionConfig, error) {
 	protection := ProtectionConfig{}
-	enabled, err := booleanValue(lookup, "BACKEND_RATE_LIMIT_ENABLED", true)
-	if err != nil {
-		return ProtectionConfig{}, err
-	}
 	operationTimeout, err := durationValue(lookup, "BACKEND_RATE_LIMIT_OPERATION_TIMEOUT", redisTimeout, minimumRedisOperationTimeout, maximumRedisOperationTimeout)
 	if err != nil {
 		return ProtectionConfig{}, err
@@ -70,7 +65,6 @@ func loadProtectionConfig(lookup LookupFunc, redisTimeout time.Duration) (Protec
 		}
 		item.assign(value)
 	}
-	protection.RateLimitEnabled = enabled
 	protection.RateLimitOperationTimeout = operationTimeout
 	protection.LocalMaxIdentities = localMax
 	rawProxies := valueOrDefault(lookup, "BACKEND_TRUSTED_PROXY_CIDRS", "")

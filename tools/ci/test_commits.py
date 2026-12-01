@@ -494,11 +494,12 @@ class EventTests(RepositoryFixture):
 
 class HookTests(RepositoryFixture):
     def install_hook(self) -> None:
-        for relative in (".githooks/commit-msg", "tools/ci/commits.py", "tools/ci/versions.py"):
+        for relative in (".githooks/commit-msg", ".githooks/post-commit", ".githooks/pre-push", "tools/ci/commits.py", "tools/ci/versions.py", "tools/ci/branches.py"):
             target = self.repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
-        (self.repo / ".githooks/commit-msg").chmod(0o755)
+        for hook in ("commit-msg", "post-commit", "pre-push"):
+            (self.repo / ".githooks" / hook).chmod(0o755)
 
     def test_real_hook_rejects_invalid_commit_and_accepts_valid_one(self) -> None:
         self.install_hook()
@@ -567,7 +568,7 @@ class HookTests(RepositoryFixture):
 class TemplateInstallationTests(RepositoryFixture):
     def setUp(self) -> None:
         super().setUp()
-        for relative in ("Makefile", ".gitmessage", ".githooks/commit-msg", "tools/ci/commits.py", "tools/ci/versions.py"):
+        for relative in ("Makefile", ".gitmessage", ".githooks/commit-msg", ".githooks/post-commit", ".githooks/pre-push", "tools/ci/commits.py", "tools/ci/versions.py", "tools/ci/branches.py"):
             target = self.repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)

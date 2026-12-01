@@ -42,8 +42,6 @@ import (
 	searchhttp "github.com/Ray-ymq/GoPulse/backend/internal/transport/http/handlers/search"
 	userhttp "github.com/Ray-ymq/GoPulse/backend/internal/transport/http/handlers/user"
 	"github.com/Ray-ymq/GoPulse/backend/internal/transport/http/middleware"
-
-	"github.com/gin-gonic/gin"
 )
 
 type roleProfile struct {
@@ -181,7 +179,6 @@ func newRoleAssembly(cfg config.Config, logger *slog.Logger, root context.Contex
 	var eventOutbox *outbox.Repository
 	var dispatcher *outbox.Dispatcher
 	var protectionBudget *resourcebudget.Budget
-	var rateLimitHandler gin.HandlerFunc
 	routes := backendhttp.APIRoutes{Authentication: authentication}
 	if profile.business {
 		if err := state.ActivateV2(context.Background(), "phase-24-02"); err != nil {
@@ -196,25 +193,25 @@ func newRoleAssembly(cfg config.Config, logger *slog.Logger, root context.Contex
 		if err != nil {
 			return nil, errors.New("initialize backend resource budget")
 		}
-		if cfg.Protection.RateLimitEnabled {
-			trustedProxies := make([]*net.IPNet, 0, len(cfg.Protection.TrustedProxyCIDRs))
-			for _, raw := range cfg.Protection.TrustedProxyCIDRs {
-				_, network, parseErr := net.ParseCIDR(raw)
-				if parseErr != nil {
-					return nil, errors.New("parse trusted proxy network")
-				}
-				trustedProxies = append(trustedProxies, network)
+		trustedProxies := make([]*net.IPNet, 0, len(cfg.Protection.TrustedProxyCIDRs))
+		for _, raw := range cfg.Protection.TrustedProxyCIDRs {
+			_, network, parseErr := net.ParseCIDR(raw)
+			if parseErr != nil {
+				return nil, errors.New("parse trusted proxy network")
 			}
-			localLimiter, localErr := ratelimit.NewLocalLimiter(cfg.Protection.LocalMaxIdentities)
-			if localErr != nil {
-				return nil, errors.New("initialize local rate limiter")
-			}
-			sharedLimiter := ratelimit.NewSharedLimiter(redisClient, cfg.Protection.RateLimitOperationTimeout)
-			rateLimitHandler, err = backendhttp.NewRateLimitHandler(sharedLimiter, localLimiter, protectionPolicies(cfg.Redis.PostDetailTTL), trustedProxies)
-			if err != nil {
-				return nil, errors.New("initialize shared rate limiter")
-			}
+			trustedProxies = append(trustedProxies, network)
 		}
+		localLimiter, localErr := ratelimit.NewLocalLimiter(cfg.Protection.LocalMaxIdentities)
+		if localErr != nil {
+			return nil, errors.New("initialize local rate limiter")
+		}
+		sharedLimiter := ratelimit.NewSharedLimiter(redisClient, cfg.Protection.RateLimitOperationTimeout)
+		rateLimitHandler, err := backendhttp.NewRateLimitHandler(sharedLimiter, localLimiter, protectionPolicies(cfg.Redis.PostDetailTTL), trustedProxies)
+		if err != nil {
+			return nil, errors.New("initialize shared rate limiter")
+		}
+		routes.PublicRateLimit = rateLimitHandler
+		routes.ProtectedRateLimit = rateLimitHandler
 
 		elasticsearchClient, err = platform.NewElasticsearch(cfg.Elasticsearch)
 		if err != nil {
@@ -351,10 +348,6 @@ func newRoleAssembly(cfg config.Config, logger *slog.Logger, root context.Contex
 			HTTPMaxConcurrency: cfg.HTTPMaxConcurrency,
 		},
 		func() backendhttp.APIRoutes {
-			if rateLimitHandler != nil {
-				routes.PublicRateLimit = rateLimitHandler
-				routes.ProtectedRateLimit = rateLimitHandler
-			}
 			if protectionBudget != nil {
 				budgetHandler := middleware.ResourceBudget(protectionBudget)
 				routes.PublicResourceBudget = budgetHandler
