@@ -23,7 +23,7 @@
 
 模块检查与前端任务保持只读权限。`auto_pr` 任务使用 `contents: read` 和 `pull-requests: write` 创建 PR 及同步标签。`auto_merge` 任务在 `CI result` 和 PR 管理任务均成功后，使用 `contents: write` 和 `pull-requests: write` 合并 PR。这两个写入任务均不检出分支或执行项目脚本，只运行工作流内联的 GitHub API 调用。API 操作失败时，任务失败并记录原因。
 
-自动合并仅处理同仓库、名称符合 `develop/x.y.z` 且目标为默认分支的 PR。合并前重新读取 PR，核对当前 head SHA 与本次已验证提交一致；草稿、关闭的 PR、合并冲突和已变化的 head 均跳过。PR 已可合并时，使用指定 head SHA 的 merge API；仍有必需检查或评审待完成时，启用 GitHub 原生 auto-merge 等待条件满足。使用 merge commit 保留逐次提交的版本记录，不绕过分支保护。其他分支仍可自动创建 PR，但不自动合并。
+自动合并仅处理同仓库、名称符合 `develop/x.y.z` 且目标为默认分支的 PR。合并前重新读取 PR，核对当前 head SHA 与本次已验证提交一致；草稿、关闭的 PR、合并冲突和已变化的 head 均跳过。PR 状态为 `clean` 或 `unstable` 时，使用指定 head SHA 的 merge API，由 GitHub 分支保护检查必需的 CI 和评审条件；`unstable` 不走 GitHub 会拒绝的启用 auto-merge 接口。状态为其他待处理状态时，启用 GitHub 原生 auto-merge 等待条件满足。使用 merge commit 保留逐次提交的版本记录，不绕过分支保护。其他分支仍可自动创建 PR，但不自动合并。
 
 该流程使用内置 `GITHUB_TOKEN`，不需要新增 secret。仓库需在 Settings → Actions → General → Workflow permissions 中启用 **Allow GitHub Actions to create and approve pull requests**；组织策略也必须允许此操作。自动合并还需启用仓库的 **Allow auto-merge**，允许 merge commit，并将 `CI result` 设置为默认分支的必需检查。配置说明见 [GitHub Actions 仓库设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。
 

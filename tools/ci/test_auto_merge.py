@@ -79,6 +79,13 @@ class AutoMergeTests(unittest.TestCase):
         self.assertEqual(call["variables"], {"id": "PR_1"})
         self.assertNotIn("merge", [method for method, _ in result["calls"]])
 
+    def test_unstable_optional_checks_use_the_protected_merge_endpoint(self):
+        result = self.run_script(pr={"mergeable_state": "unstable"})
+        self.assertIsNone(result["error"])
+        merged = next(args for method, args in result["calls"] if method == "merge")
+        self.assertEqual(merged["sha"], SHA)
+        self.assertNotIn("graphql", [method for method, _ in result["calls"]])
+
     def test_other_branches_forks_and_non_default_targets_do_nothing(self):
         for scenario in (
             {"branch": "feature"}, {"branch": "develop/01.1.1"}, {"branch": "develop/1.1.1-rc.1"},
@@ -110,6 +117,7 @@ class AutoMergeTests(unittest.TestCase):
     def test_protection_and_api_errors_fail_the_job(self):
         for scenario in (
             {"mergeError": True}, {"notMerged": True},
+            {"pr": {"mergeable_state": "unstable"}, "mergeError": True},
             {"pr": {"mergeable_state": "blocked"}, "graphqlError": True},
         ):
             with self.subTest(scenario=scenario):

@@ -389,7 +389,7 @@ jobs:
               core.info('PR 存在合并冲突，等待修复。');
               return;
             }
-            if (pr.mergeable_state === 'clean') {
+            if (['clean', 'unstable'].includes(pr.mergeable_state)) {
               const {data: merged} = await github.rest.pulls.merge({
                 owner, repo, pull_number: pr.number, sha: headSha, merge_method: 'merge',
               });
