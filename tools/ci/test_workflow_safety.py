@@ -16,7 +16,7 @@ class WorkflowSafetyTests(unittest.TestCase):
         )
         self.assertEqual(workflows, [".github/workflows/ci.yml", ".github/workflows/frontend.yml"])
 
-    def test_only_auto_pr_job_can_write_pull_requests(self):
+    def test_only_pr_management_jobs_have_write_permissions(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
 
         self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read$")
@@ -28,6 +28,12 @@ class WorkflowSafetyTests(unittest.TestCase):
                 self.assertNotIn("actions/checkout@", section)
                 self.assertNotRegex(section, r"(?m)^\s*run:")
                 self.assertNotRegex(section, r"(?m)^\s*(?:contents|actions):\s*write\s*$")
+            elif name == "auto_merge":
+                self.assertRegex(section, r"(?m)^    permissions:\n      contents: write\n      pull-requests: write$")
+                self.assertNotIn("actions/checkout@", section)
+                self.assertNotRegex(section, r"(?m)^\s*run:")
+                self.assertIn("needs: [result, auto_pr]", section)
+                self.assertNotIn("always()", section)
             else:
                 self.assertNotRegex(section, r"(?m)^\s*\S+:\s*write\s*$", name)
         self.assertNotRegex(workflow, r"\bgit\s+(?:add|commit|push|tag|merge|rebase)\b")
@@ -76,6 +82,21 @@ class WorkflowSafetyTests(unittest.TestCase):
         self.assertNotIn("pull_request_target", workflow)
         self.assertNotIn("secrets.", workflow)
         self.assertNotRegex(workflow, r"\bgit\s+(?:push|tag|merge|rebase)\b")
+
+    def test_frontend_is_required_by_the_combined_ci_result(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/workflows/frontend.yml", workflow)
+        self.assertIn("needs: [plan, commits, check, build, test, frontend]", workflow)
+        self.assertIn('[[ "$FRONTEND_RESULT" == success ]]', workflow)
+        frontend = (ROOT / ".github/workflows/frontend.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_call:", frontend)
+        self.assertNotIn("  push:", frontend)
+        self.assertNotIn("  pull_request:", frontend)
+
+    def test_non_default_pushes_check_the_entire_branch(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("matrix: ${{ steps.pr_plan.outputs.matrix || steps.plan.outputs.matrix }}", workflow)
+        self.assertIn("has_modules: ${{ steps.pr_plan.outputs.has_modules || steps.plan.outputs.has_modules }}", workflow)
 
 
 if __name__ == "__main__":

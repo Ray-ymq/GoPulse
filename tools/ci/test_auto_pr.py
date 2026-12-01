@@ -105,7 +105,7 @@ const core = {info: message => logs.push(message), error: message => logs.push(m
 class AutoPRTests(unittest.TestCase):
     def run_script(self, **scenario):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        script = textwrap.dedent(workflow.split("          script: |\n", 1)[1])
+        script = textwrap.dedent(workflow.split("  auto_merge:\n", 1)[0].split("          script: |\n", 1)[1])
         environment = dict(os.environ)
         environment.update(
             CI_LABELS=json.dumps(scenario.get("labels", ["ci:backend/business"])),

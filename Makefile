@@ -106,7 +106,9 @@ commit:
 	@test -n "$(MESSAGE_FILE)" || { printf '%s\n' '必须指定 MESSAGE_FILE=/path/to/message.txt' >&2; exit 2; }
 	@python3 tools/ci/commits.py --message-file "$(MESSAGE_FILE)"
 	@python3 tools/ci/versions.py update --message-file "$(MESSAGE_FILE)" --staged
+	@python3 tools/ci/branches.py check
 	@git commit -F "$(MESSAGE_FILE)"
+	@python3 tools/ci/branches.py sync
 
 check-versions:
 	@python3 tools/ci/versions.py check $(if $(BASE_REF),--base-ref "$(BASE_REF)",)
@@ -120,7 +122,7 @@ hooks-install:
 	@configured="$$(git config --get commit.template || true)"; \
 	  template="$$(git rev-parse --show-toplevel)/.gitmessage"; \
 	  test -z "$$configured" || test "$$configured" = .gitmessage || test "$$configured" = "$$template" || { printf '%s\n' 'Existing commit.template is configured; refusing to overwrite it.' >&2; exit 2; }
-	@chmod +x .githooks/commit-msg
+	@chmod +x .githooks/commit-msg .githooks/post-commit .githooks/pre-push
 	@git config --local core.hooksPath .githooks
 	@git config --local commit.template "$$(git rev-parse --show-toplevel)/.gitmessage"
 	@printf '%s\n' 'Enabled commit checks and the commit template for this repository.'

@@ -75,11 +75,12 @@ class VersionRepositoryTests(RepositoryFixture):
         )
 
     def enable_hook(self) -> None:
-        for relative in ("Makefile", ".githooks/commit-msg", "tools/ci/commits.py", "tools/ci/versions.py"):
+        for relative in ("Makefile", ".githooks/commit-msg", ".githooks/post-commit", ".githooks/pre-push", "tools/ci/commits.py", "tools/ci/versions.py", "tools/ci/branches.py"):
             target = self.repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
-        (self.repo / ".githooks/commit-msg").chmod(0o755)
+        for hook in ("commit-msg", "post-commit", "pre-push"):
+            (self.repo / ".githooks" / hook).chmod(0o755)
 
     def test_preview_and_repeated_updates_preserve_dependency_versions(self) -> None:
         message = self.write("message.txt", structured_message("feat: 增加功能"))

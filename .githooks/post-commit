@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+task_root=$(git rev-parse --show-toplevel)
+exec python3 "$task_root/tools/ci/branches.py" sync --repo "$task_root"

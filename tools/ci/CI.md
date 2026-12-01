@@ -1,6 +1,6 @@
 # 模块 CI
 
-旧工作流和旧 CI 脚本已移除。`.github/workflows/ci.yml` 负责 Go 模块检查、提交规范校验和自动创建 PR；`.github/workflows/frontend.yml` 负责用户前端的检查、测试与构建。不包含自动合并、删分支、缓存预热或发布。
+旧工作流和旧 CI 脚本已移除。`.github/workflows/ci.yml` 负责 Go 模块检查、提交规范和分支名校验、前端检查汇总及 PR 自动合并。它调用 `.github/workflows/frontend.yml` 验证用户前端。不自动删除分支、预热缓存或发布。
 
 ## 什么时候运行
 
@@ -10,30 +10,34 @@
 - 不监听 `merge_group`，不支持合并队列检查。
 - 同一种事件下，同一个 PR 或分支有新任务时，取消旧任务；每个任务有独立超时。同一分支已有 PR 时，推送会分别产生 push 和 PR 检查。
 
-## 自动创建 PR
+## 自动创建与合并 PR
 
-非默认分支 push 的 `CI result` 通过后，工作流向仓库当前默认分支创建普通 PR。默认分支推送、标签推送、分支删除、PR 事件和手动运行均不创建 PR。push 检查失败或取消时，也不创建 PR。
+非默认分支 push 的 `CI result` 通过后，工作流向仓库当前默认分支创建 PR。默认分支推送、标签推送、分支删除、PR 事件和手动运行均不创建 PR。push 检查失败或取消时，也不创建 PR。
 
 - 同一来源分支和目标分支已有开放 PR 时，复用该 PR，保留人工修改的标题、正文和非 `ci:*` 标签。已关闭或已合并的 PR 不参与复用；后续 push 有新的文件改动时可以创建新 PR。
 - 分支相对默认分支没有新增提交，或没有文件改动时，跳过创建。
 - 创建前核对来源分支的最新 SHA。分支已删除或已有新提交时，跳过旧任务，由新 push 的检查结果决定是否创建 PR。
-- PR 标题使用 `chore(repo): 合并 <分支名>`。正文包含背景、部分提交摘要、本次 push 的 CI 运行链接和待人工评估的影响与风险。维护者需按最终改动完善说明；自动生成的验证记录只代表该次 push 检查的模块范围。
+- PR 标题使用 `chore(repo): 合并 <分支名>`。正文包含背景、部分提交摘要、本次 push 的 CI 运行链接，以及自动合并范围和影响说明。维护者需按最终改动补充兼容性、迁移及回滚要求；自动生成的验证记录只代表该次 push 检查的范围。
 - 创建或复用 PR 后，按整个分支相对默认分支的差异同步 `ci:*` 标签。PR 事件的检查通过后，也按该 PR 的实际目标分支同步标签。同步会添加缺少的标签并移除已不匹配的 `ci:*` 标签，保留其他标签；所需仓库标签不存在时自动创建。人工添加的 `ci:*` 标签也会在后续同步时按差异更新。
 - 标签同步与创建 PR 均要求 `CI result` 通过；检查失败或取消时不写入标签。fork PR 仍自动计算模块范围，但不执行标签写入。
 
-模块检查任务保持只读权限。只有管理 PR 的独立任务获得 `contents: read` 和 `pull-requests: write` 权限；该任务不检出分支或执行项目脚本，只通过工作流中的内联脚本调用 GitHub API 创建 PR、创建所需标签并同步 PR 标签。创建或同步失败时，任务失败并记录原因，不把失败报告为成功。
+模块检查与前端任务保持只读权限。`auto_pr` 任务使用 `contents: read` 和 `pull-requests: write` 创建 PR 及同步标签。`auto_merge` 任务在 `CI result` 和 PR 管理任务均成功后，使用 `contents: write` 和 `pull-requests: write` 合并 PR。这两个写入任务均不检出分支或执行项目脚本，只运行工作流内联的 GitHub API 调用。API 操作失败时，任务失败并记录原因。
 
-该流程使用内置 `GITHUB_TOKEN`，不需要新增 secret。仓库需在 Settings → Actions → General → Workflow permissions 中启用 **Allow GitHub Actions to create and approve pull requests**；组织策略也必须允许此操作。本次未修改远端仓库设置。配置说明见 [GitHub Actions 仓库设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。
+自动合并仅处理同仓库、名称符合 `develop/x.y.z` 且目标为默认分支的 PR。合并前重新读取 PR，核对当前 head SHA 与本次已验证提交一致；草稿、关闭的 PR、合并冲突和已变化的 head 均跳过。PR 已可合并时，使用指定 head SHA 的 merge API；仍有必需检查或评审待完成时，启用 GitHub 原生 auto-merge 等待条件满足。使用 merge commit 保留逐次提交的版本记录，不绕过分支保护。其他分支仍可自动创建 PR，但不自动合并。
+
+该流程使用内置 `GITHUB_TOKEN`，不需要新增 secret。仓库需在 Settings → Actions → General → Workflow permissions 中启用 **Allow GitHub Actions to create and approve pull requests**；组织策略也必须允许此操作。自动合并还需启用仓库的 **Allow auto-merge**，允许 merge commit，并将 `CI result` 设置为默认分支的必需检查。配置说明见 [GitHub Actions 仓库设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。
 
 按 GitHub 当前规则，由 `GITHUB_TOKEN` 创建 PR 所产生的 `opened` 工作流会等待人工批准。若 PR 页面显示 **Approve workflows to run**，具有仓库写权限的维护者需批准运行。后续人工修改 PR 或标签仍按上述事件规则触发检查。相关限制见 [GITHUB_TOKEN 事件规则](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)。
 
 ## 按事件选择模块
 
-支持的 Go 模块来自根 Makefile 的 `GO_MODULES`。`NPM_MODULES` 注册 `frontend/web`，供本地模块命令使用；前端由独立的 `.github/workflows/frontend.yml` 检查，不进入 Go 模块选择矩阵。
+支持的 Go 模块来自根 Makefile 的 `GO_MODULES`。`NPM_MODULES` 注册 `frontend/web`，供本地模块命令使用；前端由可复用的 `.github/workflows/frontend.yml` 检查，不进入 Go 模块选择矩阵，但其结果属于 `CI result`。
 
 ### 分支推送
 
-`push` 没有 PR 标签，按以下规则选择模块：
+`push` 没有 PR 标签。非默认分支使用共同祖先到来源分支 HEAD 的完整差异选择模块，与 PR 标签计划一致，避免只验证最后一次推送而漏掉该分支此前的改动。公共 CI 文件变化时检查全部 Go 模块。
+
+默认分支推送及 `modules.py plan` 的 push 事件计划按以下规则选择模块：
 
 - 普通推送比较事件中的 `before` 与 `after` 两个版本，选择文件直接所属的 Go 模块。一次推送中的多个提交、文件删除及跨模块移动都会计入；强制推送也比较两个版本的完整文件树，不使用共同祖先缩小范围。
 - 新分支的 `before` 为全零 SHA，或旧 SHA 在检出历史中不可用时，检查全部已注册 Go 模块。无法解析新 SHA 或事件字段无效时，计划失败。
@@ -74,7 +78,7 @@ python3 tools/ci/modules.py pr-labels --base-ref origin/main
 make list-ci-labels
 ```
 
-Go 模块 CI 只选择和验证模块，不执行真实环境集成、浏览器端到端或容器运行。独立前端 CI 会执行隔离的浏览器流程验证；真实环境联调与容器运行仍需单独执行。
+Go 模块任务只选择和验证模块，不执行真实环境集成或容器运行。可复用前端工作流执行隔离的浏览器流程验证；真实环境联调与容器运行仍需单独执行。
 
 ## 每个模块检查什么
 
@@ -86,7 +90,7 @@ make ci-test MODULE=backend/business   # go test -race -count=1 ./...
 make ci-build MODULE=backend/business  # 模块构建
 ```
 
-用户前端位于 `frontend/web/`。独立前端 CI 在相关目录、设计原型或工作流配置变化时运行，执行 `npm ci`、单元测试、类型检查、生产构建和 Chromium 浏览器流程验证。浏览器验证使用隔离的接口 fixture，不写入真实业务环境。该工作流不属于下文 Go 模块的 `CI result` 汇总；如需将其作为合并门禁，需另行配置仓库保护规则。
+用户前端位于 `frontend/web/`。模块 CI 每次调用可复用前端工作流，执行 `npm ci`、单元测试、类型检查、生产构建和 Chromium 浏览器流程验证，不再通过路径过滤跳过前端。浏览器验证使用隔离的接口 fixture，不写入真实业务环境。前端失败、取消或意外跳过时，`CI result` 失败。前端工作流也保留独立手动运行入口。
 
 ```sh
 make -C frontend/web install
@@ -118,9 +122,9 @@ make ci-build MODULE=backend/business
 
 ## 合并门禁
 
-建议在 GitHub 分支保护中将固定的 `CI result` 设置为必需检查。它要求模块选择和提交规范校验成功，且选中的 Check、Test、Build 全部成功；失败、取消、意外跳过都会失败。PR 或 push 自动计算后未选中模块，或手动运行显式使用 `ci:none` 时，允许模块任务正常跳过。
+自动合并要求在 GitHub 分支保护中将固定的 `CI result` 设置为必需检查，并要求分支在合并前保持最新。它要求模块选择、提交规范、开发分支名和前端检查成功，且选中的 Check、Test、Build 全部成功；失败、取消、意外跳过都会失败。PR 或 push 自动计算后未选中模块，或手动运行显式使用 `ci:none` 时，允许模块任务正常跳过。
 
-旧的必需检查名如果仍在仓库设置中，需要手动移除或替换。本次只修改本地仓库文件，不修改远端保护规则。
+旧的必需检查名如果仍在仓库设置中，需要核对后移除或替换。仓库设置须保留已有评审和会话解决要求；CI 不修改保护规则，不使用管理员绕过选项。GitHub 原生自动合并按必需检查和评审要求等待，见 [GitHub 自动合并说明](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)。
 
 ## 提交规范
 
@@ -183,10 +187,10 @@ PR 标题使用相同的标题格式。正文汇总 PR 的最终改动，使用�
 ### 模板与校验
 
 - [`.gitmessage`](../../.gitmessage) 提供 commit 模板；[PR 模板](../../.github/pull_request_template.md) 在 GitHub 创建 PR 时提供正文结构。模板提示均为注释，需填写实际内容。
-- 运行 `make hooks-install` 安装提交钩子并设置当前仓库的 commit 模板；之后不带 `-m` 的 `git commit` 会打开模板。钩子检查提交说明及暂存区产品版本；版本漏更或不一致时拒绝提交。`make commit MESSAGE_FILE=<提交说明文件>` 会先同步暂存区版本，再创建提交；需要更新的版本文件有未暂存修改时，命令会失败，且不会覆盖这些修改。克隆到新目录后需重新安装。安装不会覆盖已有的其他 hook 路径或 commit 模板。
+- 运行 `make hooks-install` 安装提交钩子并设置当前仓库的 commit 模板；之后不带 `-m` 的 `git commit` 会打开模板。`commit-msg` 钩子检查提交说明、暂存区产品版本及本地分支名称冲突；版本漏更或不一致时拒绝提交。提交成功后，`post-commit` 同步开发分支名；推送前，`pre-push` 校验本地和远程目标名称均与提交中的版本一致。`make commit MESSAGE_FILE=<提交说明文件>` 会先同步暂存区版本，再创建提交；需要更新的版本文件有未暂存修改时，命令会失败，且不会覆盖这些修改。克隆到新目录后需重新安装。安装不会覆盖已有的其他 hook 路径或 commit 模板。
 - `git commit -m` 不会自动带出模板，仍需填写完整正文；本地钩子始终检查新提交的三个部分。
 - `make check-commits MESSAGE_FILE=/path/to/message.txt` 检查一份提交说明；`make check-commits BASE_REF=origin/main` 检查分支新增提交。
-- `make check-version-files` 检查工作区产品版本一致性；`make check-versions BASE_REF=origin/main` 检查分支新增提交的版本递增。CI 的 Conventional Commits 作业同时检查提交规范和产品版本，`ci:none` 不跳过这些检查。
+- `make check-version-files` 检查工作区产品版本一致性；`make check-versions BASE_REF=origin/main` 检查分支新增提交的版本递增。CI 的 Conventional Commits 作业同时检查提交规范、产品版本及开发分支名与来源提交版本的一致性，`ci:none` 不跳过这些检查。
 - CI 检查新增提交；PR 事件还检查 PR 标题和正文，修改 PR 标题或正文会重新触发校验。push 检查 `before` 到 `after` 的全部新增非 merge 提交。新建功能分支或其旧 SHA 不可用时，优先排除 `origin/<默认分支>` 已接受的历史；默认分支不可用时，检查 `after` 可达历史中受提交规范约束的提交。默认分支自身的推送不会用自身的新版本排除提交。缺少章节、空章节、仅含注释、`TODO`、`TBD`、`待补充` 等占位内容会失败。放在代码块或 HTML 注释中的章节示例不能代替实际章节。
 - 校验检查结构和非空内容，不判断测试结果是否真实。模块测试结果仍由对应 CI 任务验证；人工检查和未执行原因由评审核对。
 
