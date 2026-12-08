@@ -1,0 +1,9 @@
+# 提交信息校验工具链（commitlint / husky），不参与 Go 构建
+node_modules/
+
+# 构建与测试产物
+/bin/
+/dist/
+*.test
+*.out
+coverage.out
