@@ -1,0 +1,282 @@
+// Package config 负责配置文件的加载、默认值填充与合法性校验。
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
+)
+
+const (
+	// EnvConfigPath 是覆盖配置文件路径的环境变量名。
+	EnvConfigPath = "GOPULSE_CONFIG"
+	// DefaultConfigPath 是默认配置文件路径。
+	DefaultConfigPath = "configs/config.yaml"
+
+	envPrefix = "GOPULSE"
+
+	EnvDevelopment = "development"
+	EnvTest        = "test"
+	EnvProduction  = "production"
+)
+
+// Config 是服务运行所需的全部配置。
+type Config struct {
+	App       AppConfig       `mapstructure:"app"`
+	Log       LogConfig       `mapstructure:"log"`
+	Health    HealthConfig    `mapstructure:"health"`
+	MySQL     MySQLConfig     `mapstructure:"mysql"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	RabbitMQ  RabbitMQConfig  `mapstructure:"rabbitmq"`
+	Snowflake SnowflakeConfig `mapstructure:"snowflake"`
+}
+
+// AppConfig 是 HTTP 服务的基础参数。
+type AppConfig struct {
+	Env             string        `mapstructure:"env"`
+	Port            int           `mapstructure:"port"`
+	ReadTimeout     time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout    time.Duration `mapstructure:"write_timeout"`
+	IdleTimeout     time.Duration `mapstructure:"idle_timeout"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+}
+
+// LogConfig 是日志输出参数。
+type LogConfig struct {
+	Level  string `mapstructure:"level"`
+	Format string `mapstructure:"format"`
+}
+
+// HealthConfig 是依赖探测参数。
+type HealthConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// MySQLConfig 是 MySQL 连接与连接池参数。
+type MySQLConfig struct {
+	Host            string        `mapstructure:"host"`
+	Port            int           `mapstructure:"port"`
+	User            string        `mapstructure:"user"`
+	Password        string        `mapstructure:"password"`
+	Database        string        `mapstructure:"database"`
+	MaxOpenConns    int           `mapstructure:"max_open_conns"`
+	MaxIdleConns    int           `mapstructure:"max_idle_conns"`
+	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
+	PingTimeout     time.Duration `mapstructure:"ping_timeout"`
+}
+
+// DSN 生成 MySQL 连接串。multiStatements 仅供迁移工具执行多语句文件时开启。
+func (c MySQLConfig) DSN(multiStatements bool) string {
+	mc := mysql.NewConfig()
+	mc.User = c.User
+	mc.Passwd = c.Password
+	mc.Net = "tcp"
+	mc.Addr = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	mc.DBName = c.Database
+	mc.ParseTime = true
+	mc.Loc = time.UTC
+	mc.Timeout = c.PingTimeout
+	mc.MultiStatements = multiStatements
+	mc.Params = map[string]string{"charset": "utf8mb4"}
+	return mc.FormatDSN()
+}
+
+// RedisConfig 是 Redis 连接参数。
+type RedisConfig struct {
+	Addr        string        `mapstructure:"addr"`
+	Password    string        `mapstructure:"password"`
+	DB          int           `mapstructure:"db"`
+	DialTimeout time.Duration `mapstructure:"dial_timeout"`
+	PingTimeout time.Duration `mapstructure:"ping_timeout"`
+}
+
+// RabbitMQConfig 是 RabbitMQ 连接参数。
+type RabbitMQConfig struct {
+	URL         string        `mapstructure:"url"`
+	DialTimeout time.Duration `mapstructure:"dial_timeout"`
+}
+
+// SnowflakeConfig 是雪花 ID 生成器参数。
+type SnowflakeConfig struct {
+	NodeID int64 `mapstructure:"node_id"`
+}
+
+// IsProduction 判断是否运行在生产环境。
+func (c *Config) IsProduction() bool {
+	return c.App.Env == EnvProduction
+}
+
+// Load 加载配置。path 为空时依次读取环境变量、默认路径，文件缺失则只使用默认值。
+func Load(path string) (*Config, error) {
+	v := viper.New()
+	setDefaults(v)
+	v.SetEnvPrefix(envPrefix)
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+
+	resolved := resolvePath(path)
+	v.SetConfigFile(resolved)
+	v.SetConfigType("yaml")
+
+	if err := v.ReadInConfig(); err != nil && !isNotExist(err) {
+		return nil, fmt.Errorf("读取配置文件 %s: %w", resolved, err)
+	}
+
+	var cfg Config
+	if err := v.Unmarshal(&cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(),
+		mapstructure.StringToSliceHookFunc(","),
+	))); err != nil {
+		return nil, fmt.Errorf("解析配置: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", err)
+	}
+	return &cfg, nil
+}
+
+func resolvePath(path string) string {
+	if path != "" {
+		return path
+	}
+	if env := os.Getenv(EnvConfigPath); env != "" {
+		return env
+	}
+	return DefaultConfigPath
+}
+
+func isNotExist(err error) bool {
+	var notFound viper.ConfigFileNotFoundError
+	return errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+// Validate 汇总所有不合法配置项，便于一次改完。
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	switch c.App.Env {
+	case EnvDevelopment, EnvTest, EnvProduction:
+	default:
+		add("app.env 必须是 %s、%s 或 %s，当前为 %q", EnvDevelopment, EnvTest, EnvProduction, c.App.Env)
+	}
+	if c.App.Port < 1 || c.App.Port > 65535 {
+		add("app.port 必须在 1-65535 之间，当前为 %d", c.App.Port)
+	}
+	validatePositive(add, "app.read_timeout", c.App.ReadTimeout)
+	validatePositive(add, "app.write_timeout", c.App.WriteTimeout)
+	validatePositive(add, "app.idle_timeout", c.App.IdleTimeout)
+	validatePositive(add, "app.shutdown_timeout", c.App.ShutdownTimeout)
+	validatePositive(add, "health.timeout", c.Health.Timeout)
+
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		add("log.level 必须是 debug、info、warn 或 error，当前为 %q", c.Log.Level)
+	}
+	switch c.Log.Format {
+	case "console", "json":
+	default:
+		add("log.format 必须是 console 或 json，当前为 %q", c.Log.Format)
+	}
+
+	if c.MySQL.Host == "" {
+		add("mysql.host 不能为空")
+	}
+	if c.MySQL.Port < 1 || c.MySQL.Port > 65535 {
+		add("mysql.port 必须在 1-65535 之间，当前为 %d", c.MySQL.Port)
+	}
+	if c.MySQL.User == "" {
+		add("mysql.user 不能为空")
+	}
+	if c.MySQL.Database == "" {
+		add("mysql.database 不能为空")
+	}
+	if c.MySQL.MaxOpenConns < 1 {
+		add("mysql.max_open_conns 必须大于 0，当前为 %d", c.MySQL.MaxOpenConns)
+	}
+	if c.MySQL.MaxIdleConns < 0 || c.MySQL.MaxIdleConns > c.MySQL.MaxOpenConns {
+		add("mysql.max_idle_conns 必须在 0-%d 之间，当前为 %d", c.MySQL.MaxOpenConns, c.MySQL.MaxIdleConns)
+	}
+	validatePositive(add, "mysql.conn_max_lifetime", c.MySQL.ConnMaxLifetime)
+	validatePositive(add, "mysql.ping_timeout", c.MySQL.PingTimeout)
+
+	if c.Redis.Addr == "" {
+		add("redis.addr 不能为空")
+	}
+	if c.Redis.DB < 0 {
+		add("redis.db 不能为负数，当前为 %d", c.Redis.DB)
+	}
+	validatePositive(add, "redis.dial_timeout", c.Redis.DialTimeout)
+	validatePositive(add, "redis.ping_timeout", c.Redis.PingTimeout)
+
+	if c.RabbitMQ.URL == "" {
+		add("rabbitmq.url 不能为空")
+	} else if u, err := url.Parse(c.RabbitMQ.URL); err != nil {
+		add("rabbitmq.url 解析失败: %v", err)
+	} else if u.Scheme != "amqp" && u.Scheme != "amqps" {
+		add("rabbitmq.url 协议必须是 amqp 或 amqps，当前为 %q", u.Scheme)
+	} else if u.Host == "" {
+		add("rabbitmq.url 缺少主机地址")
+	}
+	validatePositive(add, "rabbitmq.dial_timeout", c.RabbitMQ.DialTimeout)
+
+	if c.Snowflake.NodeID < 0 || c.Snowflake.NodeID > 1023 {
+		add("snowflake.node_id 必须在 0-1023 之间，当前为 %d", c.Snowflake.NodeID)
+	}
+
+	return errors.Join(errs...)
+}
+
+func validatePositive(add func(string, ...any), name string, value time.Duration) {
+	if value <= 0 {
+		add("%s 必须大于 0，当前为 %s", name, value)
+	}
+}
+
+func setDefaults(v *viper.Viper) {
+	v.SetDefault("app.env", EnvDevelopment)
+	v.SetDefault("app.port", 8080)
+	v.SetDefault("app.read_timeout", 10*time.Second)
+	v.SetDefault("app.write_timeout", 15*time.Second)
+	v.SetDefault("app.idle_timeout", 60*time.Second)
+	v.SetDefault("app.shutdown_timeout", 10*time.Second)
+
+	v.SetDefault("log.level", "info")
+	v.SetDefault("log.format", "console")
+
+	v.SetDefault("health.timeout", 2*time.Second)
+
+	v.SetDefault("mysql.host", "127.0.0.1")
+	v.SetDefault("mysql.port", 3306)
+	v.SetDefault("mysql.user", "gopulse")
+	v.SetDefault("mysql.password", "gopulse123456")
+	v.SetDefault("mysql.database", "gopulse")
+	v.SetDefault("mysql.max_open_conns", 20)
+	v.SetDefault("mysql.max_idle_conns", 10)
+	v.SetDefault("mysql.conn_max_lifetime", 30*time.Minute)
+	v.SetDefault("mysql.ping_timeout", 3*time.Second)
+
+	v.SetDefault("redis.addr", "127.0.0.1:6379")
+	v.SetDefault("redis.password", "")
+	v.SetDefault("redis.db", 0)
+	v.SetDefault("redis.dial_timeout", 3*time.Second)
+	v.SetDefault("redis.ping_timeout", 3*time.Second)
+
+	v.SetDefault("rabbitmq.url", "amqp://gopulse:gopulse123456@127.0.0.1:5672/gopulse")
+	v.SetDefault("rabbitmq.dial_timeout", 5*time.Second)
+
+	v.SetDefault("snowflake.node_id", 1)
+}

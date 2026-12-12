@@ -1,0 +1,43 @@
+# GoPulse 配置示例
+# 复制为 configs/config.yaml 后按需修改；所有配置均可用 GOPULSE_ 前缀的环境变量覆盖，
+# 例如 GOPULSE_MYSQL_PASSWORD、GOPULSE_APP_PORT。
+
+app:
+  env: development          # development / test / production
+  port: 8080
+  read_timeout: 10s
+  write_timeout: 15s
+  idle_timeout: 60s
+  shutdown_timeout: 10s
+
+log:
+  level: info               # debug / info / warn / error
+  format: console           # console / json
+
+health:
+  timeout: 2s               # /readyz 依赖探测总超时
+
+mysql:
+  host: 127.0.0.1
+  port: 3306
+  user: gopulse
+  password: gopulse123456
+  database: gopulse
+  max_open_conns: 20
+  max_idle_conns: 10
+  conn_max_lifetime: 30m
+  ping_timeout: 3s
+
+redis:
+  addr: 127.0.0.1:6379
+  password: ""
+  db: 0
+  dial_timeout: 3s
+  ping_timeout: 3s
+
+rabbitmq:
+  url: amqp://gopulse:gopulse123456@127.0.0.1:5672/gopulse
+  dial_timeout: 5s
+
+snowflake:
+  node_id: 1                # 多实例部署时每个实例必须不同，范围 0-1023
