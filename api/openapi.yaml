@@ -1,0 +1,157 @@
+openapi: 3.1.0
+info:
+  title: GoPulse API
+  version: 0.1.0
+  description: |
+    GoPulse 社交社区平台接口定义。当前仅包含基础检查接口，
+    业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
+  contact:
+    name: GoPulse
+servers:
+  - url: http://localhost:8080
+    description: 本地后端
+  - url: http://localhost:3000
+    description: 本地前端（Vite 代理）
+tags:
+  - name: health
+    description: 服务检查
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: 存活检查
+      description: 进程能处理请求即返回成功，不检查外部依赖。
+      operationId: getLiveness
+      responses:
+        '200':
+          description: 服务存活
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LivenessResponse'
+  /readyz:
+    get:
+      tags: [health]
+      summary: 依赖检查
+      description: 并发探测 MySQL、Redis、RabbitMQ，任一依赖不可用即返回 503。
+      operationId: getReadiness
+      responses:
+        '200':
+          description: 全部依赖可用
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: 至少一个依赖不可用
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessFailureResponse'
+components:
+  headers:
+    RequestID:
+      description: 请求 ID，上游传入时原样返回，否则由服务生成
+      schema:
+        type: string
+  schemas:
+    Envelope:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          description: 0 表示成功，非 0 为业务错误码
+        message:
+          type: string
+        data:
+          description: 业务数据，随接口不同
+        request_id:
+          type: string
+          description: 本次请求的追踪 ID
+    LivenessData:
+      type: object
+      required: [status, service]
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          examples: [gopulse]
+    LivenessResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LivenessData'
+    DependencyCheck:
+      type: object
+      required: [status, latency_ms]
+      properties:
+        status:
+          type: string
+          enum: [ok, fail]
+        latency_ms:
+          type: integer
+          minimum: 0
+          description: 探测耗时（毫秒）
+        error:
+          type: string
+          description: 失败原因，成功时不返回
+    ReadinessData:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, fail]
+        checks:
+          type: object
+          description: 以依赖名称为键的探测结果
+          additionalProperties:
+            $ref: '#/components/schemas/DependencyCheck'
+    ReadinessResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadinessData'
+    ReadinessFailureResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadinessData'
+      examples:
+        - code: 50301
+          message: 依赖服务不可用
+          data:
+            status: fail
+            checks:
+              mysql:
+                status: ok
+                latency_ms: 1
+              redis:
+                status: fail
+                latency_ms: 404
+                error: 'dial tcp 127.0.0.1:6379: connect: connection refused'
+              rabbitmq:
+                status: ok
+                latency_ms: 2
+          request_id: fe11ed336ebf93faf3d56a31e9e6474d
