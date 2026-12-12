@@ -1,0 +1,198 @@
+# GoPulse 数据库设计（基线功能）
+
+> MySQL 8.4，存储引擎 InnoDB，字符集 utf8mb4。
+
+## 表总览
+
+共 8 张表：7 张业务表和 1 张事务发件箱表。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+
+| 表名 | 作用 |
+|---|---|
+| `users` | 用户账号与资料 |
+| `posts` | 帖子与互动计数 |
+| `follows` | 有效关注关系 |
+| `post_likes` | 有效点赞关系 |
+| `post_collects` | 有效收藏关系 |
+| `comments` | 一级评论 |
+| `notifications` | 通知明细与已读状态 |
+| `outbox_events` | 待投递和已投递的业务事件 |
+
+## 1. users — 用户
+
+```sql
+CREATE TABLE users (
+  id            BIGINT UNSIGNED NOT NULL COMMENT '用户ID（雪花ID）',
+  username      VARCHAR(32)     NOT NULL COMMENT '登录名，唯一',
+  password_hash VARCHAR(100)    NOT NULL COMMENT 'bcrypt 哈希，永不存明文',
+  nickname      VARCHAR(32)     NOT NULL COMMENT '昵称，展示用',
+  avatar_url    VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '头像地址',
+  bio           VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '个人简介',
+  status        TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 禁用',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
+```
+
+- `username` 是唯一登录名，`uk_username` 防止重名；`nickname` 是可重复的展示昵称。
+- `password_hash` 保存 bcrypt 哈希；`avatar_url` 和 `bio` 保存展示资料。
+- `status`：0 正常，1 禁用；该字段不是删除标记，基线没有注销状态。
+
+## 2. posts — 帖子
+
+```sql
+CREATE TABLE posts (
+  id            BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '作者ID',
+  content       VARCHAR(2000)   NOT NULL DEFAULT '' COMMENT '正文',
+  like_count    INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '点赞数（冗余）',
+  comment_count INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '评论数（冗余）',
+  collect_count INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '收藏数（冗余）',
+  status        TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 已删除',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_user (user_id, id) COMMENT '某人的帖子列表',
+  KEY idx_created (created_at) COMMENT '热榜按时间窗口取数'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子表';
+```
+
+- `user_id` 关联作者 `users.id`；`content` 保存纯文本正文。
+- `like_count`、`comment_count`、`collect_count` 是当前有效互动的冗余计数，也是互动计数的权威来源。
+- `status`：0 正常，1 已删除；帖子保留原记录，读取列表只展示正常帖子。
+- `created_at` 保存帖子雪花 ID 对应的 UTC 毫秒时间；`updated_at` 随行更新，计数变化也会更新它，不能将其解释为仅有正文编辑时变化。
+- `idx_user(user_id, id)` 支撑作者帖子列表；`idx_created(created_at)` 支撑热榜时间窗口筛选。
+
+## 3. follows — 关注关系
+
+```sql
+CREATE TABLE follows (
+  id          BIGINT UNSIGNED NOT NULL,
+  follower_id BIGINT UNSIGNED NOT NULL COMMENT '关注者（粉丝）ID',
+  followee_id BIGINT UNSIGNED NOT NULL COMMENT '被关注者ID',
+  created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_pair (follower_id, followee_id) COMMENT '防重复关注 / 存在性判断',
+  KEY idx_follower (follower_id, id) COMMENT '关注列表，按关系ID倒序分页',
+  KEY idx_followee (followee_id, id) COMMENT '粉丝列表 / 发帖扇出分页'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='关注关系表';
+```
+
+- `follower_id` 关联关注者，`followee_id` 关联被关注者，均对应 `users.id`。
+- 一行表示一条有效关注；取消关注物理删除，重新关注建立新记录。
+- `uk_pair` 保证同一关注关系唯一，并支撑关系存在性判断和当前关注集合查询。
+- `idx_follower(follower_id, id)` 支撑关注列表；`idx_followee(followee_id, id)` 支撑粉丝列表和扇出分页。两种列表均可按关系 ID 倒序翻页。
+
+## 4. post_likes — 点赞记录
+
+```sql
+CREATE TABLE post_likes (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '点赞人',
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_post (user_id, post_id) COMMENT '同一人只能赞一次',
+  KEY idx_user (user_id, id) COMMENT '我赞过的帖子，按时间倒序分页',
+  KEY idx_post (post_id) COMMENT '帖子的点赞列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子点赞表';
+```
+
+- `user_id` 关联点赞者，`post_id` 关联帖子；一行表示一条有效点赞。
+- 取消点赞物理删除，重新点赞建立新记录；`uk_user_post` 保证同一用户最多保留一条有效点赞关系。
+- `idx_user(user_id, id)` 支撑用户点赞列表；`idx_post(post_id)` 支撑帖子的点赞人列表。
+
+## 5. post_collects — 收藏记录
+
+```sql
+CREATE TABLE post_collects (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '收藏人',
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_post (user_id, post_id) COMMENT '同一人只能收藏一次',
+  KEY idx_user (user_id, id) COMMENT '我的收藏，按时间倒序分页',
+  KEY idx_post (post_id) COMMENT '帖子的收藏列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子收藏表';
+```
+
+- `user_id` 关联收藏者，`post_id` 关联帖子；一行表示一条有效收藏。
+- 取消收藏物理删除，重新收藏建立新记录；`uk_user_post` 保证同一用户最多保留一条有效收藏关系。
+- `idx_user(user_id, id)` 支撑用户收藏列表；`idx_post(post_id)` 支撑帖子的收藏人列表。
+
+## 6. comments — 评论
+
+```sql
+CREATE TABLE comments (
+  id         BIGINT UNSIGNED NOT NULL,
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '所属帖子',
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '评论人',
+  content    VARCHAR(1000)   NOT NULL COMMENT '评论内容',
+  status     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 已删除',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_post (post_id, id) COMMENT '帖子的评论列表',
+  KEY idx_user (user_id, id) COMMENT '某人的评论列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论表';
+```
+
+- `post_id` 关联帖子，`user_id` 关联评论者；基线只保存一级评论，没有父评论或回复字段。
+- `status`：0 正常，1 已删除；删除后保留原记录，只有正常评论计入 `posts.comment_count`。
+- `idx_post(post_id, id)` 支撑帖子评论列表，按评论 ID 正序展示；`idx_user(user_id, id)` 支撑用户评论列表。
+
+## 7. notifications — 通知
+
+```sql
+CREATE TABLE notifications (
+  id          BIGINT UNSIGNED NOT NULL COMMENT '复用通知类outbox事件ID，重投不变',
+  receiver_id BIGINT UNSIGNED NOT NULL COMMENT '接收者ID（被赞/被评论/被关注的人）',
+  actor_id    BIGINT UNSIGNED NOT NULL COMMENT '触发者ID',
+  type        TINYINT UNSIGNED NOT NULL COMMENT '1 点赞 2 评论 3 关注',
+  post_id     BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关帖子，可为 0',
+  comment_id  BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关评论，可为 0',
+  is_read     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 未读 1 已读',
+  created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_receiver_read (receiver_id, is_read, id) COMMENT '未读列表 / 未读数',
+  KEY idx_receiver (receiver_id, id) COMMENT '全部通知，按时间倒序'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通知表';
+```
+
+- `id` 复用通知类 outbox 事件 ID，同一事件重投沿用同一主键。基线每个通知事件只有一个接收者，主键即可作为去重约束。
+- `receiver_id`、`actor_id` 分别关联接收者和触发者；`type`：1 点赞，2 评论，3 关注。
+- `post_id = 0` 表示没有关联帖子，`comment_id = 0` 表示没有关联评论；0 是无关联的占位值。
+- `is_read`：0 未读，1 已读；通知保留明细，不因取消点赞、取消关注或删除评论而撤回。
+- `created_at` 保存事件创建时间；通知 ID 排序表示事件顺序，不表示异步通知实际入库顺序。
+- `idx_receiver_read(receiver_id, is_read, id)` 支撑接收者未读筛选和计数；`idx_receiver(receiver_id, id)` 支撑全部通知倒序分页。
+
+## 8. outbox_events — 事务发件箱
+
+```sql
+CREATE TABLE outbox_events (
+  id         BIGINT UNSIGNED NOT NULL COMMENT '事件ID；作为MQ消息ID，通知类事件复用为通知ID',
+  type       VARCHAR(32)     NOT NULL COMMENT 'post_created/like_created/comment_created/follow_created',
+  payload    JSON            NOT NULL COMMENT '事件数据；所有ID以十进制字符串保存',
+  status     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 待发送 1 已发送',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  sent_at    DATETIME(3)     NULL,
+  PRIMARY KEY (id),
+  KEY idx_status (status, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='事务发件箱';
+```
+
+- `id` 是稳定事件 ID，同时作为 MQ `message_id`；通知类事件还复用为 `notifications.id`。
+- `type` 标识事件类型；`payload` 保存消费所需的稳定业务数据，ID 使用十进制字符串，`published_at_ms` 使用毫秒时间戳。
+- `status`：0 待发送，1 已发送。已发送表示 RabbitMQ 已确认接收，不表示消费者已完成处理。
+- `created_at` 是事件创建时间；`sent_at` 是收到投递确认后的发送完成时间，待发送记录为 NULL。
+- `idx_status(status, id)` 支撑按事件 ID 获取待发送记录。已发送记录保留 7 天后物理清理，待发送记录不按时间清理。
+
+| type | 含义 | payload 必需字段 |
+|---|---|---|
+| `post_created` | 帖子创建 | `post_id`、`actor_id`、`published_at_ms` |
+| `like_created` | 对另一位用户的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
+| `comment_created` | 对另一位用户的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
+| `follow_created` | 新增关注 | `actor_id`（关注者）、`receiver_id`（被关注者） |

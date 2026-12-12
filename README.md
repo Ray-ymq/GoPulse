@@ -1,0 +1,167 @@
+# GoPulse
+
+GoPulse 是一个社交社区平台。本仓库是基线工程：可启动、可连接中间件、可完成前后端请求，业务功能按功能清单逐步接入。
+
+## 技术栈
+
+- **后端**：Go 1.26、Gin 1.12、database/sql + go-sql-driver、go-redis v9、amqp091-go、Viper、Zap、雪花 ID
+- **数据与中间件**：MySQL 8.4、Redis 8.2、RabbitMQ 4.1，本地由 Compose 编排
+- **前端**：React 19、TypeScript 6.0、Vite、React Router 7、Axios
+- **迁移**：golang-migrate v4
+
+## 目录结构
+
+```text
+GoPulse/
+├── cmd/
+│   ├── server/          # 后端启动入口
+│   └── migrate/         # 数据库迁移命令
+├── internal/
+│   ├── config/          # 配置加载与校验
+│   ├── infra/           # 日志、MySQL、Redis、RabbitMQ、雪花 ID
+│   ├── health/          # 依赖探测
+│   ├── router/          # 路由注册
+│   ├── middleware/      # 请求 ID、访问日志、异常恢复
+│   ├── response/        # 统一响应与错误码
+│   └── modules/         # 业务模块（按需添加）
+├── configs/             # 配置示例
+├── migrations/          # 数据库迁移
+├── api/openapi.yaml     # 接口定义
+├── web/                 # React + TypeScript + Vite 前端
+├── docs/                # 设计文档与计划
+├── compose.yaml         # 本地中间件
+├── Makefile             # 常用开发命令
+└── README.md
+```
+
+## 环境要求
+
+- Go 1.26+
+- Node.js 26+（仅前端需要）
+- Docker 与 Docker Compose
+
+## 快速开始
+
+```bash
+# 1. 启动中间件（首次拉取镜像需要几分钟）
+docker compose up -d --wait
+
+# 2. 建表
+make migrate-up
+
+# 3. 启动后端
+make run
+
+# 4. 另开终端，安装依赖并启动前端
+make web-install   # 仅首次
+make web-dev
+```
+
+- 后端：<http://localhost:8080/healthz>、<http://localhost:8080/readyz>
+- 前端：<http://localhost:3000>
+
+前端通过 Vite 代理访问 `/healthz`、`/readyz` 与 `/api`，本地开发不需要处理跨域。
+
+> 前端默认端口为 3000。Vite 默认的 5173 在部分 Windows + WSL 环境会落在系统保留端口段内，
+> 表现为 `Port 5173 is already in use`，因此这里改用 3000。
+
+## 配置
+
+配置优先级：内置默认值 < 配置文件 < 环境变量。
+
+- 默认读取 `configs/config.yaml`；文件不存在时使用与 `compose.yaml` 对齐的内置默认值，开箱即可启动。
+- 需要自定义时复制示例：`cp configs/config.example.yaml configs/config.yaml`。
+- 环境变量使用 `GOPULSE_` 前缀，`.` 替换为 `_`，例如 `GOPULSE_MYSQL_PASSWORD`、`GOPULSE_APP_PORT`。
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `app.env` | `development` | `development` / `test` / `production` |
+| `app.port` | `8080` | HTTP 监听端口 |
+| `app.shutdown_timeout` | `10s` | 优雅退出等待上限 |
+| `log.level` | `info` | `debug` / `info` / `warn` / `error` |
+| `log.format` | `console` | `console` / `json` |
+| `health.timeout` | `2s` | `/readyz` 探测总超时 |
+| `mysql.*` | 见示例 | 连接池、连接生命周期与探测超时 |
+| `redis.*` | 见示例 | 地址、库号与超时 |
+| `rabbitmq.url` | 见示例 | AMQP 连接串 |
+| `snowflake.node_id` | `1` | 多实例部署时必须互不相同，范围 0-1023 |
+
+## 接口
+
+### GET /healthz
+
+存活检查，进程能处理请求即返回 200。
+
+### GET /readyz
+
+并发探测 MySQL、Redis、RabbitMQ。全部可用返回 200；任一依赖不可用返回 503，并在 `data.checks` 中给出每项状态、耗时与错误。
+
+统一响应结构：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {},
+  "request_id": "d57b409ad37e250c802142cd9f699f08"
+}
+```
+
+`code` 为 0 表示成功，非 0 为业务错误码；`request_id` 同时通过 `X-Request-ID` 响应头返回，便于串联日志。完整定义见 [`api/openapi.yaml`](api/openapi.yaml)。
+
+## 常用命令
+
+| 命令 | 说明 |
+|---|---|
+| `make help` | 查看全部命令 |
+| `make infra-up` / `make infra-down` | 启动 / 停止本地中间件 |
+| `make infra-logs` | 查看中间件日志 |
+| `make run` | 启动后端 |
+| `make migrate-up` / `make migrate-down` | 执行 / 回滚全部迁移 |
+| `make migrate-version` | 查看当前迁移版本 |
+| `make test` / `make vet` | 后端测试 / 静态检查 |
+| `make build` | 构建后端与迁移二进制到 `bin/` |
+| `make web-dev` / `make web-build` | 前端开发 / 构建 |
+| `make check` | 提交前检查：`vet` + `test` + 前端构建 |
+
+迁移也支持按步数执行与强制版本，直接调用命令即可：
+
+```bash
+go run ./cmd/migrate -action up -steps 1
+go run ./cmd/migrate -action version
+go run ./cmd/migrate -action force -version 1
+```
+
+## 数据库
+
+迁移会在空库中创建 8 张表：
+
+| 表 | 作用 |
+|---|---|
+| `users` | 用户账号与资料 |
+| `posts` | 帖子与互动计数 |
+| `follows` | 有效关注关系 |
+| `post_likes` | 有效点赞关系 |
+| `post_collects` | 有效收藏关系 |
+| `comments` | 一级评论 |
+| `notifications` | 通知明细与已读状态 |
+| `outbox_events` | 待投递和已投递的业务事件 |
+
+设计细节见 [`docs/GoPulse 数据库设计.md`](docs/GoPulse%20数据库设计.md) 与 [`docs/GoPulse Redis Key 设计.md`](docs/GoPulse%20Redis%20Key%20设计.md)。
+
+## 开发约定
+
+- 主键使用业务生成的雪花 ID，不使用自增。
+- 时间统一存 UTC：MySQL 时区为 `+00:00`，连接串使用 `parseTime=true&loc=UTC`。
+- 关联字段不建外键，一致性由业务保证。
+- 表结构通过 `migrations/` 版本化管理，不直接改库。
+- 业务事件先写 `outbox_events`，再由投递器发往 RabbitMQ；消费端按事件 ID 幂等。
+- HTTP 响应统一走 `internal/response`，错误码与 HTTP 状态码成对定义。
+- 业务模块放在 `internal/modules/`，按 `handler`、`service`、`repository` 分层，并在 `internal/router/v1.go` 注册。
+
+## 验收对照
+
+- [x] 按 README 可启动中间件、后端和前端
+- [x] 空数据库执行全部迁移，生成 8 张表
+- [x] 前端显示后端检查结果；依赖不可用时 `/readyz` 返回 503
+- [x] 后端可正常退出并释放连接；后端测试与前后端构建通过
