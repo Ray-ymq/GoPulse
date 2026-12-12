@@ -21,3 +21,6 @@ coverage.out
 
 # 工作区助手数据
 .workbuddy-ai/
+
+# 本地实施计划
+/plan/
