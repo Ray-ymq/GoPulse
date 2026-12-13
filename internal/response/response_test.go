@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -94,5 +95,41 @@ func TestWithDataDoesNotMutateOriginal(t *testing.T) {
 	}
 	if envelope := decode(t, recorder); envelope.Data == nil {
 		t.Error("data 应携带探测结果")
+	}
+}
+
+func TestWithMessageDoesNotMutateOriginal(t *testing.T) {
+	c, recorder := newContext()
+
+	Fail(c, ErrConflict.WithMessage("用户名已存在"))
+
+	if ErrConflict.Message == "用户名已存在" {
+		t.Error("WithMessage 不应修改共享错误实例")
+	}
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("状态码 = %d, want 409", recorder.Code)
+	}
+	envelope := decode(t, recorder)
+	if envelope.Code != CodeConflict {
+		t.Errorf("业务码 = %d, want %d", envelope.Code, CodeConflict)
+	}
+	if envelope.Message != "用户名已存在" {
+		t.Errorf("message = %q, want 用户名已存在", envelope.Message)
+	}
+}
+
+func TestRetryAfterRoundsUp(t *testing.T) {
+	c, _ := newContext()
+
+	SetRetryAfter(c, 1500*time.Millisecond)
+
+	if got := c.Writer.Header().Get(HeaderRetryAfter); got != "2" {
+		t.Errorf("Retry-After = %q, want 2", got)
+	}
+
+	c, _ = newContext()
+	SetRetryAfter(c, 100*time.Millisecond)
+	if got := c.Writer.Header().Get(HeaderRetryAfter); got != "1" {
+		t.Errorf("不足 1 秒时 Retry-After = %q, want 1", got)
 	}
 }

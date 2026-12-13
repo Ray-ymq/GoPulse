@@ -3,7 +3,10 @@ package response
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -17,12 +20,17 @@ const (
 	CodeForbidden    = 40301
 	CodeNotFound     = 40401
 	CodeMethod       = 40501
+	CodeConflict     = 40901
+	CodeTooLarge     = 41301
 	CodeTooMany      = 42901
 	CodeInternal     = 50001
 	CodeUnavailable  = 50301
 )
 
 const requestIDKey = "request_id"
+
+// HeaderRetryAfter 是限流响应中返回窗口剩余时间的响应头。
+const HeaderRetryAfter = "Retry-After"
 
 // Envelope 是所有接口的统一响应体。
 type Envelope struct {
@@ -66,6 +74,13 @@ func (e *Error) WithCause(err error) *Error {
 	return &clone
 }
 
+// WithMessage 返回替换对外文案的副本，用于在保留错误码的前提下给出具体原因。
+func (e *Error) WithMessage(message string) *Error {
+	clone := *e
+	clone.Message = message
+	return &clone
+}
+
 // 预定义错误。
 var (
 	ErrBadRequest   = &Error{Code: CodeBadRequest, Message: "请求参数错误", Status: http.StatusBadRequest}
@@ -73,6 +88,8 @@ var (
 	ErrForbidden    = &Error{Code: CodeForbidden, Message: "没有访问权限", Status: http.StatusForbidden}
 	ErrNotFound     = &Error{Code: CodeNotFound, Message: "资源不存在", Status: http.StatusNotFound}
 	ErrMethod       = &Error{Code: CodeMethod, Message: "请求方法不被支持", Status: http.StatusMethodNotAllowed}
+	ErrConflict     = &Error{Code: CodeConflict, Message: "资源已存在", Status: http.StatusConflict}
+	ErrTooLarge     = &Error{Code: CodeTooLarge, Message: "请求体过大", Status: http.StatusRequestEntityTooLarge}
 	ErrTooMany      = &Error{Code: CodeTooMany, Message: "请求过于频繁", Status: http.StatusTooManyRequests}
 	ErrInternal     = &Error{Code: CodeInternal, Message: "服务器内部错误", Status: http.StatusInternalServerError}
 	ErrUnavailable  = &Error{Code: CodeUnavailable, Message: "依赖服务不可用", Status: http.StatusServiceUnavailable}
@@ -128,4 +145,13 @@ func SetRequestID(c *gin.Context, id string) {
 // RequestID 读取当前请求 ID。
 func RequestID(c *gin.Context) string {
 	return c.GetString(requestIDKey)
+}
+
+// SetRetryAfter 按剩余时间向上取整写入 Retry-After，至少为 1 秒。
+func SetRetryAfter(c *gin.Context, remaining time.Duration) {
+	seconds := int64(math.Ceil(remaining.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	c.Header(HeaderRetryAfter, strconv.FormatInt(seconds, 10))
 }
