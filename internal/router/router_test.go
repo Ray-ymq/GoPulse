@@ -30,7 +30,14 @@ func init() {
 }
 
 func newEngine(probers ...health.Prober) *gin.Engine {
-	cfg := &config.Config{App: config.AppConfig{Env: config.EnvTest, Port: 8080}}
+	cfg := &config.Config{
+		App: config.AppConfig{Env: config.EnvTest, Port: 8080},
+		// 与默认配置一致，供发帖请求体上限与分页参数使用。
+		Post: config.PostConfig{
+			MaxBodyBytes: 32768,
+			Page:         config.PostPageConfig{DefaultLimit: 20, MaxLimit: 50},
+		},
+	}
 	engine, err := New(Deps{
 		Config: cfg,
 		Logger: zap.NewNop(),

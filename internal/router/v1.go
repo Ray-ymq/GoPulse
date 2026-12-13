@@ -5,6 +5,8 @@ import (
 
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
+	"gopulse/internal/modules/follow"
+	"gopulse/internal/modules/post"
 	"gopulse/internal/modules/user"
 )
 
@@ -49,4 +51,32 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		middleware.Authenticate(deps.Signer, deps.Sessions, repo),
 		handler.UpdateMe,
 	)
+
+	// 帖子与关注模块。读接口公开，写接口要求 JWT + session + 账号状态校验。
+	postRepo := post.NewRepository(deps.DB)
+	postHandler := post.NewHandler(post.NewService(post.Options{
+		Repo: postRepo,
+		IDs:  deps.IDs,
+		Page: cfg.Post.Page,
+	}))
+	followHandler := follow.NewHandler(follow.NewService(follow.Options{
+		Repo: follow.NewRepository(deps.DB),
+		IDs:  deps.IDs,
+	}))
+
+	posts := v1.Group("/posts")
+	// 发帖先按 post.max_body_bytes 限制请求体，再进入鉴权：
+	// 超限请求返回 413，不查 session、不访问 MySQL。
+	posts.POST("",
+		middleware.BodyLimit(cfg.Post.MaxBodyBytes),
+		middleware.Authenticate(deps.Signer, deps.Sessions, repo),
+		postHandler.Create,
+	)
+	posts.GET("", postHandler.List)
+	posts.GET("/:postId", postHandler.Get)
+
+	// 静态段 /me 与参数段 /:userId/posts 同级并存，Gin 优先匹配静态段。
+	users.GET("/:userId/posts", postHandler.ListByAuthor)
+	users.PUT("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Follow)
+	users.DELETE("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Unfollow)
 }
