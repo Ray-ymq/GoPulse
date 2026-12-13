@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/snowflake"
+	driver "github.com/go-sql-driver/mysql"
 
 	"gopulse/internal/config"
 	"gopulse/internal/infra/mysql"
@@ -151,6 +152,42 @@ func TestFollowRepositoryCreateAndDuplicate(t *testing.T) {
 	relations, events = countPair(t, db, followerID, followeeID)
 	if relations != 1 || events != 1 {
 		t.Errorf("重复关注后关系数 = %d, 事件数 = %d, want 1/1", relations, events)
+	}
+}
+
+func TestFollowRepositoryPrimaryKeyCollisionIsNotDuplicateFollow(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewRepository(db)
+	followerID := newTestUser(t, db, 0)
+	firstTargetID := newTestUser(t, db, 0)
+	secondTargetID := newTestUser(t, db, 0)
+	first, firstEvent := newTestFollow(t, db, followerID, firstTargetID)
+	ctx := context.Background()
+
+	if err := repo.Create(ctx, first, firstEvent); err != nil {
+		t.Fatalf("首次关注失败: %v", err)
+	}
+
+	// 不同目标复用关系 ID，只触发主键冲突，不存在重复关注。
+	second, secondEvent := newTestFollow(t, db, followerID, secondTargetID)
+	second.ID = first.ID
+	err := repo.Create(ctx, second, secondEvent)
+	if err == nil || errors.Is(err, ErrAlreadyFollowing) {
+		t.Fatalf("主键冲突应返回写入错误，实际为 %v", err)
+	}
+	var mysqlErr *driver.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != erDupEntry {
+		t.Fatalf("主键冲突应保留 MySQL 1062 错误，实际为 %v", err)
+	}
+
+	// 原有关系与事件保持不变，冲突请求不创建关系或新事件。
+	relations, events := countPair(t, db, followerID, firstTargetID)
+	if relations != 1 || events != 1 {
+		t.Errorf("主键冲突后原有关系数 = %d, 事件数 = %d, want 1/1", relations, events)
+	}
+	relations, events = countPair(t, db, followerID, secondTargetID)
+	if relations != 0 || events != 1 {
+		t.Errorf("主键冲突后目标关系数 = %d, 事件数 = %d, want 0/1", relations, events)
 	}
 }
 

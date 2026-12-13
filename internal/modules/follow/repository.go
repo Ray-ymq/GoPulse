@@ -25,8 +25,8 @@ func NewRepository(db *sql.DB) *Repository {
 }
 
 // Create 在单个事务内写入关注关系与 follow_created 事件。
-// 并发重复关注由 uk_pair 裁决：冲突时回滚事务并返回 ErrAlreadyFollowing，
-// 不写入事件，也不把驱动错误暴露到 service 以上。
+// 并发重复关注由 uk_pair 裁决：发生 1062 冲突后，只有确认目标关系存在，
+// 才回滚事务并返回 ErrAlreadyFollowing；其他冲突保留写入错误。
 func (r *Repository) Create(ctx context.Context, f *Follow, ev outbox.Event) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -42,7 +42,18 @@ func (r *Repository) Create(ctx context.Context, f *Follow, ev outbox.Event) err
 	); err != nil {
 		var mysqlErr *driver.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == erDupEntry {
-			return ErrAlreadyFollowing
+			// 1062 也可能来自主键冲突；使用当前读确认目标关系是否存在。
+			var found int
+			lookupErr := tx.QueryRowContext(ctx,
+				"SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ? FOR SHARE",
+				f.FollowerID, f.FolloweeID,
+			).Scan(&found)
+			if lookupErr == nil {
+				return ErrAlreadyFollowing
+			}
+			if !errors.Is(lookupErr, sql.ErrNoRows) {
+				return fmt.Errorf("确认关注关系: %w", lookupErr)
+			}
 		}
 		return fmt.Errorf("写入关注关系: %w", err)
 	}
