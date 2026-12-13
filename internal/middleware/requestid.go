@@ -1,4 +1,4 @@
-// Package middleware 提供请求 ID、访问日志与异常恢复中间件。
+// Package middleware 提供请求 ID、访问日志、异常恢复、请求体限制、限流与鉴权中间件。
 package middleware
 
 import (
