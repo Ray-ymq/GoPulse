@@ -16,6 +16,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"gopulse/internal/auth"
 	"gopulse/internal/config"
 	"gopulse/internal/health"
 	"gopulse/internal/infra/logger"
@@ -43,6 +44,10 @@ func run() error {
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return err
+	}
+	// 认证配置在连接依赖与监听端口之前校验：缺少 JWT 密钥时立即失败。
+	if err := cfg.ValidateAuth(); err != nil {
+		return fmt.Errorf("认证配置校验失败: %w", err)
 	}
 
 	log, err := logger.New(cfg.Log)
@@ -90,15 +95,34 @@ func run() error {
 		return err
 	}
 
+	signer := auth.NewSigner(cfg.Auth)
+	sessions := auth.NewSessionStore(cache)
+	limiter := auth.NewRateLimiter(cache, cfg.Auth.RateLimit.Window)
+
 	checker := health.NewChecker(cfg.Health.Timeout,
 		mysql.NewProber(db),
 		redis.NewProber(cache),
 		rabbitmq.NewProber(queue),
 	)
 
+	engine, err := router.New(router.Deps{
+		Config:   cfg,
+		Logger:   log,
+		Health:   checker,
+		IDs:      node,
+		DB:       db,
+		Redis:    cache,
+		Signer:   signer,
+		Sessions: sessions,
+		Limiter:  limiter,
+	})
+	if err != nil {
+		return err
+	}
+
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.App.Port),
-		Handler:           router.New(router.Deps{Config: cfg, Logger: log, Health: checker, IDs: node}),
+		Handler:           engine,
 		ReadTimeout:       cfg.App.ReadTimeout,
 		WriteTimeout:      cfg.App.WriteTimeout,
 		IdleTimeout:       cfg.App.IdleTimeout,

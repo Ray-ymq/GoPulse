@@ -31,11 +31,15 @@ func init() {
 
 func newEngine(probers ...health.Prober) *gin.Engine {
 	cfg := &config.Config{App: config.AppConfig{Env: config.EnvTest, Port: 8080}}
-	return New(Deps{
+	engine, err := New(Deps{
 		Config: cfg,
 		Logger: zap.NewNop(),
 		Health: health.NewChecker(time.Second, probers...),
 	})
+	if err != nil {
+		panic(err)
+	}
+	return engine
 }
 
 func doRequest(t *testing.T, engine *gin.Engine, path string) (*httptest.ResponseRecorder, map[string]any) {
