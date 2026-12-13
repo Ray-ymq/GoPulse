@@ -1,8 +1,8 @@
-// Package outbox 负责在业务事务内写入 outbox_events 事件。
+// Package outbox 负责在业务事务内写入 outbox_events 事件，并定义投递用的消息信封。
 //
 // 业务模块只构造事件类型与 payload，序列化与 SQL 由本包统一完成；
 // Append 只接受 *sql.Tx，保证业务行与事件行同一事务提交。
-// 本次不包含投递器：事件停留在待发送状态，由后续 relay 按 idx_status 顺序发送。
+// 投递由 internal/relay 按 idx_status 顺序取出事件，构造 Envelope 后发往 RabbitMQ。
 package outbox
 
 import (
