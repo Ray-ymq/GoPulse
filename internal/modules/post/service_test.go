@@ -244,13 +244,17 @@ func TestCreateMapsStoreFailure(t *testing.T) {
 }
 
 func TestCreateReportsCommitUncertain(t *testing.T) {
+	commitErr := errors.New("bad connection")
 	svc, _ := newTestService(t, func(f *fakeStore) {
-		f.createErr = errors.Join(ErrCommitUncertain, errors.New("bad connection"))
+		f.createErr = errors.Join(ErrCommitUncertain, commitErr)
 	})
 
 	_, err := svc.Create(context.Background(), 7, CreateInput{Content: strPtr("hi")})
 	if !errors.Is(err, ErrCommitUncertain) {
 		t.Fatalf("提交报错应返回 ErrCommitUncertain，实际为 %v", err)
+	}
+	if !errors.Is(err, commitErr) {
+		t.Fatalf("提交报错应保留底层错误，实际为 %v", err)
 	}
 }
 

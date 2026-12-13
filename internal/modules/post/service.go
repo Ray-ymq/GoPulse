@@ -87,7 +87,7 @@ func (s *Service) Create(ctx context.Context, actorID int64, in CreateInput) (*I
 	}
 	if err := s.repo.Create(ctx, p, event); err != nil {
 		if errors.Is(err, ErrCommitUncertain) {
-			return nil, ErrCommitUncertain
+			return nil, err
 		}
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
