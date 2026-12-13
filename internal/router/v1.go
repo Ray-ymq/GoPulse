@@ -6,6 +6,7 @@ import (
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
 	"gopulse/internal/modules/follow"
+	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/modules/user"
 )
@@ -79,4 +80,19 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	users.GET("/:userId/posts", postHandler.ListByAuthor)
 	users.PUT("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Follow)
 	users.DELETE("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Unfollow)
+
+	// 通知接口全部要求 JWT + session + 账号状态校验；接收者 ID 只来自鉴权上下文。
+	notificationHandler := notification.NewHandler(notification.NewService(notification.Options{
+		Repo: notification.NewRepository(deps.DB),
+		Page: cfg.Notification.Page,
+	}))
+
+	notifications := v1.Group("/notifications",
+		middleware.Authenticate(deps.Signer, deps.Sessions, repo),
+	)
+	// 静态段 unread-count、read-all 与参数段 :notificationId 同级：先注册静态路由。
+	notifications.GET("", notificationHandler.List)
+	notifications.GET("/unread-count", notificationHandler.UnreadCount)
+	notifications.POST("/read-all", notificationHandler.MarkAllRead)
+	notifications.POST("/:notificationId/read", notificationHandler.MarkRead)
 }

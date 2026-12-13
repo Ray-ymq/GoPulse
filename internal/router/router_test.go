@@ -37,6 +37,9 @@ func newEngine(probers ...health.Prober) *gin.Engine {
 			MaxBodyBytes: 32768,
 			Page:         config.PostPageConfig{DefaultLimit: 20, MaxLimit: 50},
 		},
+		Notification: config.NotificationConfig{
+			Page: config.NotificationPageConfig{DefaultLimit: 20, MaxLimit: 50},
+		},
 	}
 	engine, err := New(Deps{
 		Config: cfg,

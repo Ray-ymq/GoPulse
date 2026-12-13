@@ -43,6 +43,10 @@ func TestWriteRoutesRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
 		{http.MethodPut, "/api/v1/users/2/follow", ""},
 		{http.MethodDelete, "/api/v1/users/2/follow", ""},
+		{http.MethodGet, "/api/v1/notifications", ""},
+		{http.MethodGet, "/api/v1/notifications/unread-count", ""},
+		{http.MethodPost, "/api/v1/notifications/read-all", ""},
+		{http.MethodPost, "/api/v1/notifications/9001/read", ""},
 	}
 	for _, tc := range cases {
 		recorder := doBody(engine, tc.method, tc.path, tc.body)
