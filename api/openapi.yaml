@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.1.0
+  version: 0.2.0
   description: |
-    GoPulse 社交社区平台接口定义。当前仅包含基础检查接口，
+    GoPulse 社交社区平台接口定义。当前包含基础检查接口与账号接口，
     业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
   contact:
     name: GoPulse
@@ -15,6 +15,12 @@ servers:
 tags:
   - name: health
     description: 服务检查
+  - name: auth
+    description: 注册、登录与登出
+  - name: user
+    description: 当前用户资料
+security:
+  - bearerAuth: []
 paths:
   /healthz:
     get:
@@ -22,6 +28,7 @@ paths:
       summary: 存活检查
       description: 进程能处理请求即返回成功，不检查外部依赖。
       operationId: getLiveness
+      security: []
       responses:
         '200':
           description: 服务存活
@@ -38,6 +45,7 @@ paths:
       summary: 依赖检查
       description: 并发探测 MySQL、Redis、RabbitMQ，任一依赖不可用即返回 503。
       operationId: getReadiness
+      security: []
       responses:
         '200':
           description: 全部依赖可用
@@ -57,12 +65,323 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadinessFailureResponse'
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: 注册账号
+      description: |
+        创建账号，成功返回用户资料，不自动登录，需要再调用登录接口。
+
+        - `username`：去除首尾空白并转为小写后必须匹配 `^[a-z0-9_]{3,32}$`。
+        - `password`：长度 8～72 个 UTF-8 字节，不去除空白、不截断、不改写字符。
+        - `nickname`：可选，省略时使用处理后的 `username`；去除首尾空白后 1～32 个字符。
+
+        请求体上限默认 16 KiB（`auth.max_body_bytes`），超限返回 `413`。
+        注册按来源 IP 限流（默认每个窗口 5 次），超限返回 `429`。
+        限流与请求体检查都在访问 MySQL、执行 bcrypt 之前完成。
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: 注册成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: 登录
+      description: |
+        校验账号密码并创建登录态，返回 JWT 与用户资料。
+
+        - 用户名不存在或密码错误统一返回 `401`，文案相同。
+        - 密码正确但账号禁用返回 `403`。
+        - 登录按来源 IP（默认 30 次/窗口）与处理后的用户名（默认 10 次/窗口）分别限流，
+          超限返回 `429` 并在 `Retry-After` 中给出窗口剩余秒数。
+
+        `expires_in` 是返回时距离 JWT 过期的剩余秒数，不会大于实际剩余有效期。
+        同一用户可同时保留多个登录态，每次登录生成新的 `jti`。
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出
+      description: |
+        删除当前 JWT 对应的 session，其他 Token 的登录态不受影响。
+        只校验 JWT，不校验 session：Token 仍有效时重复登出同样返回成功。
+        登出后使用旧 Token 访问受保护接口返回 `401`。
+      operationId: logout
+      responses:
+        '200':
+          description: 登出成功，不返回 data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me:
+    get:
+      tags: [user]
+      summary: 获取当前用户资料
+      description: 校验 JWT、Redis session 与账号状态后返回当前用户资料。
+      operationId: getCurrentUser
+      responses:
+        '200':
+          description: 当前用户资料
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      tags: [user]
+      summary: 编辑当前用户资料
+      description: |
+        部分更新，未提供的字段保持原值，至少提供一个可编辑字段。
+
+        - `nickname`：去除首尾空白后 1～32 个字符，不能清空。
+        - `avatar_url`：最多 255 个字符，非空时必须是带主机名的 HTTP(S) 绝对地址；空字符串表示清空。
+        - `bio`：最多 255 个字符；空字符串表示清空。
+
+        字段值为 `null`、类型错误或包含未定义字段时返回 `400`。
+        不接受客户端指定用户 ID，也不能修改 `username`、`password_hash`、`status` 与时间字段。
+        提交与原值相同的资料同样返回成功。
+        请求体上限默认 16 KiB，先做请求体检查再进入鉴权。
+      operationId: updateCurrentUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: 更新后的用户资料
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        受保护接口通过 `Authorization: Bearer <access_token>` 传递 Token，
+        不接受从 URL 查询参数读取 Token。
   headers:
     RequestID:
       description: 请求 ID，上游传入时原样返回，否则由服务生成
       schema:
         type: string
+    RetryAfter:
+      description: 限流窗口的剩余秒数，向上取整，至少为 1
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: JSON、字段类型或字段值不符合要求（`40001`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            invalidField:
+              value:
+                code: 40001
+                message: 字段 nickname 不能为 null
+                request_id: 27991382011c85a38401f842f76574e9
+    Unauthorized:
+      description: 登录凭据错误、JWT 缺失/无效/过期、session 不存在或 Token 对应用户不存在（`40101`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            badCredentials:
+              value:
+                code: 40101
+                message: 用户名或密码错误
+                request_id: 1eaf46fd036dcc594dcac7953dd9baa4
+            expired:
+              value:
+                code: 40101
+                message: 未登录或登录已过期
+                request_id: 56edc8a4f3084b4db9e17a1bc536d26e
+    Forbidden:
+      description: 密码正确但账号禁用，或受保护请求对应的账号已禁用（`40301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            disabled:
+              value:
+                code: 40301
+                message: 账号已被禁用
+                request_id: 5f5df442cc8c1bf0571c7761b99b1ded
+    Conflict:
+      description: 用户名已存在（`40901`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            usernameTaken:
+              value:
+                code: 40901
+                message: 用户名已存在
+                request_id: f19a87d144dc53eb25e2e869f504c7ef
+    PayloadTooLarge:
+      description: 请求体超过 `auth.max_body_bytes`（`41301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            tooLarge:
+              value:
+                code: 41301
+                message: 请求体过大
+                request_id: 300db5554b132eb240cfd2d41e45916f
+    TooManyRequests:
+      description: 注册或登录请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            tooMany:
+              value:
+                code: 42901
+                message: 请求过于频繁
+                request_id: 7afab02b18a4ebcf40e0f85e8b51b0bd
+    Internal:
+      description: 非预期的程序、签名或数据处理错误（`50001`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+    ServiceUnavailable:
+      description: MySQL 或 Redis 连接失败、超时等依赖不可用情况，包括无法完成限流检查（`50301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            unavailable:
+              value:
+                code: 50301
+                message: 依赖服务不可用
+                request_id: fe11ed336ebf93faf3d56a31e9e6474d
   schemas:
     Envelope:
       type: object
@@ -155,3 +474,116 @@ components:
                 status: ok
                 latency_ms: 2
           request_id: fe11ed336ebf93faf3d56a31e9e6474d
+    UserProfile:
+      type: object
+      description: 用户资料。不包含密码哈希。
+      required: [id, username, nickname, avatar_url, bio, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        username:
+          type: string
+          description: 登录名，已转为小写
+          pattern: '^[a-z0-9_]{3,32}$'
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+        bio:
+          type: string
+          maxLength: 255
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339
+    UserProfileResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/UserProfile'
+    RegisterRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: 去除首尾空白并转为小写后需匹配 `^[a-z0-9_]{3,32}$`
+          minLength: 3
+          maxLength: 32
+          examples: [alice_01]
+        password:
+          type: string
+          description: 密码长度为 8～72 个 UTF-8 字节，由后端校验；不去除空白、不截断、不改写字符
+          maxLength: 72
+        nickname:
+          type: string
+          description: 可选，省略时使用处理后的 username
+          minLength: 1
+          maxLength: 32
+    LoginRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: 与注册使用相同的处理规则
+          examples: [alice_01]
+        password:
+          type: string
+          description: 密码长度为 8～72 个 UTF-8 字节，由后端校验；不去除空白、不截断、不改写字符
+          maxLength: 72
+    LoginData:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+          description: HS256 签名的 JWT，包含 sub、jti、iss、iat、exp
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 0
+          description: 距离 JWT 过期的剩余秒数，不会大于实际剩余有效期
+        user:
+          $ref: '#/components/schemas/UserProfile'
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginData'
+    UpdateProfileRequest:
+      type: object
+      description: 至少提供一个字段；字段值为 null 或包含未定义字段时返回 400
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+          description: 空字符串表示清空；非空时必须是带主机名的 HTTP(S) 绝对地址
+        bio:
+          type: string
+          maxLength: 255
+          description: 空字符串表示清空

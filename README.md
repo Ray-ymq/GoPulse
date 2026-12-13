@@ -19,11 +19,12 @@ GoPulse/
 ├── internal/
 │   ├── config/          # 配置加载与校验
 │   ├── infra/           # 日志、MySQL、Redis、RabbitMQ、雪花 ID
+│   ├── auth/            # JWT、Redis session、登录限流与鉴权身份
 │   ├── health/          # 依赖探测
 │   ├── router/          # 路由注册
-│   ├── middleware/      # 请求 ID、访问日志、异常恢复
+│   ├── middleware/      # 请求 ID、访问日志、异常恢复、请求体限制、限流、鉴权
 │   ├── response/        # 统一响应与错误码
-│   └── modules/         # 业务模块（按需添加）
+│   └── modules/         # 业务模块（user：账号注册、登录与资料）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -49,7 +50,8 @@ docker compose up -d --wait
 # 2. 建表
 make migrate-up
 
-# 3. 启动后端
+# 3. 启动后端（JWT 密钥必填，见下方“账号与鉴权”）
+export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 make run
 
 # 4. 另开终端，安装依赖并启动前端
@@ -78,6 +80,7 @@ make web-dev
 | `app.env` | `development` | `development` / `test` / `production` |
 | `app.port` | `8080` | HTTP 监听端口 |
 | `app.shutdown_timeout` | `10s` | 优雅退出等待上限 |
+| `app.trusted_proxies` | `[]` | 可信代理 IP/CIDR，空表示禁用可信代理 |
 | `log.level` | `info` | `debug` / `info` / `warn` / `error` |
 | `log.format` | `console` | `console` / `json` |
 | `health.timeout` | `2s` | `/readyz` 探测总超时 |
@@ -85,6 +88,59 @@ make web-dev
 | `redis.*` | 见示例 | 地址、库号与超时 |
 | `rabbitmq.url` | 见示例 | AMQP 连接串 |
 | `snowflake.node_id` | `1` | 多实例部署时必须互不相同，范围 0-1023 |
+| `auth.jwt_secret` | 无 | **必填**，至少 32 字节；仅由配置或环境变量提供 |
+| `auth.jwt_issuer` | `gopulse` | JWT 签发方，不能为空 |
+| `auth.token_ttl` | `24h` | 登录态有效期，至少 `1s`，不自动续期 |
+| `auth.max_body_bytes` | `16384` | 注册、登录、编辑资料的请求体上限（16 KiB） |
+| `auth.rate_limit.window` | `1m` | 限流计数窗口，至少 `1s` |
+| `auth.rate_limit.register_ip_limit` | `5` | 每个 IP 每个窗口可通过的注册请求数 |
+| `auth.rate_limit.login_ip_limit` | `30` | 每个 IP 每个窗口可通过的登录请求数 |
+| `auth.rate_limit.login_username_limit` | `10` | 每个用户名每个窗口可通过的登录请求数 |
+
+## 账号与鉴权
+
+启动 HTTP 服务必须提供 JWT 密钥，否则在连接依赖与监听端口之前报错退出：
+
+```bash
+export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
+```
+
+- 密钥不得写入仓库或日志；`cmd/migrate` 不校验认证配置，执行迁移不需要密钥。
+- 登录成功返回 `access_token`（HS256 签名的 JWT），请求头 `Authorization: Bearer <access_token>` 访问受保护接口。
+- 登录态同时写入 Redis（`session:{userId}:{jti}`，TTL 等于 JWT 的 `exp`），JWT 有效但 session 缺失同样返回 `401`，不会自动恢复。
+- 注册与登录按 IP、登录另按用户名在 Redis 中原子计数限流，超限返回 `429` 并在 `Retry-After` 给出窗口剩余秒数。
+- 注册、登录和编辑资料在读取请求体前限制字节数，超限返回 `413`；字段长度校验不能代替请求体上限。
+- 默认不信任任何反向代理，`X-Forwarded-For` 与 `X-Real-IP` 被忽略；经反向代理部署时用 `app.trusted_proxies` 显式配置代理 IP 或 CIDR。
+
+接口列表：
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| `POST` | `/api/v1/auth/register` | 无 | 注册，返回用户资料 |
+| `POST` | `/api/v1/auth/login` | 无 | 登录，返回 JWT 与用户资料 |
+| `POST` | `/api/v1/auth/logout` | JWT | 撤销当前 Token 的登录态 |
+| `GET` | `/api/v1/users/me` | JWT + session + 账号状态 | 获取当前用户资料 |
+| `PATCH` | `/api/v1/users/me` | JWT + session + 账号状态 | 修改昵称、头像与简介 |
+
+```bash
+# 注册
+curl -s -X POST http://localhost:8080/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice_01","password":"pass word 123"}'
+
+# 登录并取出 Token
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice_01","password":"pass word 123"}' | jq -r '.data.access_token')
+
+# 读取与编辑资料
+curl -s http://localhost:8080/api/v1/users/me -H "Authorization: Bearer $TOKEN"
+curl -s -X PATCH http://localhost:8080/api/v1/users/me -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"bio":"你好，GoPulse"}'
+
+# 登出
+curl -s -X POST http://localhost:8080/api/v1/auth/logout -H "Authorization: Bearer $TOKEN"
+```
 
 ## 接口
 
@@ -158,6 +214,7 @@ go run ./cmd/migrate -action force -version 1
 - 业务事件先写 `outbox_events`，再由投递器发往 RabbitMQ；消费端按事件 ID 幂等。
 - HTTP 响应统一走 `internal/response`，错误码与 HTTP 状态码成对定义。
 - 业务模块放在 `internal/modules/`，按 `handler`、`service`、`repository` 分层，并在 `internal/router/v1.go` 注册。
+- 鉴权身份统一用 `auth.IdentityFromContext(ctx)` 读取，不接受客户端在请求体或查询参数中指定用户 ID。
 
 ## 验收对照
 
@@ -165,3 +222,7 @@ go run ./cmd/migrate -action force -version 1
 - [x] 空数据库执行全部迁移，生成 8 张表
 - [x] 前端显示后端检查结果；依赖不可用时 `/readyz` 返回 503
 - [x] 后端可正常退出并释放连接；后端测试与前后端构建通过
+- [x] 注册、登录、登出、读取与编辑资料可用；密码只保存 bcrypt 哈希
+- [x] JWT + Redis session 鉴权；登出后旧 Token 立即失效
+- [x] 注册与登录按 IP、用户名限流，超限返回 429 与 `Retry-After`
+- [x] 请求体超限返回 413；缺少 JWT 密钥时服务在监听前失败，迁移不受影响
