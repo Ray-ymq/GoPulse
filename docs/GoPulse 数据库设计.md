@@ -166,6 +166,7 @@ CREATE TABLE notifications (
 - `receiver_id`、`actor_id` 分别关联接收者和触发者；`type`：1 点赞，2 评论，3 关注。
 - `post_id = 0` 表示没有关联帖子，`comment_id = 0` 表示没有关联评论；0 是无关联的占位值。
 - `is_read`：0 未读，1 已读；通知保留明细，不因取消点赞、取消关注或删除评论而撤回。
+- 写入使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id`：重复投递命中主键时不做任何修改，因此既不会产生重复行，也不会把已读改回未读、不会改写 `created_at`。
 - `created_at` 保存事件创建时间；通知 ID 排序表示事件顺序，不表示异步通知实际入库顺序。
 - `idx_receiver_read(receiver_id, is_read, id)` 支撑接收者未读筛选和计数；`idx_receiver(receiver_id, id)` 支撑全部通知倒序分页。
 
@@ -205,7 +206,7 @@ CREATE TABLE outbox_events (
 |---|---|---|
 | 发帖 | `INSERT posts` → `INSERT outbox_events` | `post_created` |
 | 首次关注 | 校验 `users` → `INSERT follows` → `INSERT outbox_events` | `follow_created` |
-| 重复关注 | `INSERT follows` 触发 1062 后回滚 | 无 |
+| 重复关注 | `INSERT follows` 触发 1062，确认目标关系存在后回滚 | 无 |
 | 取关 | 单条 `DELETE follows`，不需要显式事务 | 无 |
 
 - 事件 ID 单独生成雪花 ID，不复用帖子 ID 或关系 ID；该 ID 之后作为 MQ `message_id` 与 `notifications.id`，必须唯一且重投不变。
@@ -213,6 +214,33 @@ CREATE TABLE outbox_events (
 - 写入时 `status = 0`、`sent_at = NULL`，`created_at` 与对应业务行的时间一致。
 - 事件由 `internal/outbox` 统一序列化与写入，业务模块只构造类型与 payload，不手写 outbox SQL。
 - `tx.Commit()` 返回错误时结果可能未知：数据库可能已提交，`Rollback()` 也无法撤销已提交的事务，不能据此认定业务行与事件未落库；接口对此返回 `503`。
-- 重复关注依赖 `uk_pair`：捕获 1062 后回滚事务并返回成功，不把冲突暴露给客户端，也不产生重复事件。
+- 重复关注依赖 `uk_pair`：捕获 1062 后，在原事务中使用当前读确认目标关系存在，再回滚事务并返回成功，不产生重复事件。目标关系不存在时保留写入错误（例如主键冲突），接口返回 `503`。
 - 取关物理删除关系，基线没有 `follow_deleted` 事件类型，因此取关不写 outbox，已产生的通知也不撤回。
-- 本次不包含投递器：事件停留在待发送状态，由后续 relay 按 `idx_status(status, id)` 顺序发送；已发送记录的清理也不在本次范围。
+
+## 9. 事件投递与通知消费
+
+```text
+outbox_events (status = 0)
+   ↓ relay：SELECT ... WHERE status = 0 ORDER BY id LIMIT relay.batch_size
+exchange gopulse.events (topic, durable)
+   ↓ routing key = follow_created
+queue gopulse.notifications (durable, 带死信参数)
+   ↓ 正向 confirm 且未被退回 → UPDATE outbox_events SET status = 1, sent_at = ?
+consumer：INSERT notifications ... ON DUPLICATE KEY UPDATE id = id
+   ↓ 无法解析 / payload 非法
+queue gopulse.notifications.dlq
+```
+
+| 环节 | 关键行为 |
+|---|---|
+| relay 取数 | 只取 `status = 0`，按 `id` 升序，走 `idx_status(status, id)`；每批最多 `relay.batch_size` 条 |
+| relay 标记 | 仅当本批消息收到正向 publisher confirm 且未被 `basic.return` 退回时，才把对应 ID 更新为 `status = 1` 并写入 `sent_at` |
+| 退回处理 | 被退回的事件保持 `status = 0`，下一轮重新投递；无法与批次对应时整批不标记 |
+| 消费写入 | 以事件 ID 为主键幂等插入，重复投递不改变已有行 |
+| 失败处理 | 暂时错误 nack 后重新入队并指数退避；不可重试的错误 reject 进死信队列 |
+
+- `mandatory` 按事件类型区分：`follow_created` 为 `true`（无绑定或队列缺失时消息被退回，不标记已发送），`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此运行中删除通知绑定不会丢失关注事件，恢复绑定后会自动补投。
+- 投递是**至少一次**语义：标记前进程崩溃会导致重发，`status = 1` 只表示 RabbitMQ 已确认接收，不表示消费者已处理完成。幂等由 `notifications` 的主键保证。
+- 消费端在一次订阅内按 `notification.consumer.prefetch` 限制未确认消息数；订阅因连接或 channel 关闭而失效时不确认旧投递，由 broker 重新投递。
+- RabbitMQ 不可用时关注接口仍返回成功，事件留在 `outbox_events` 等待投递，恢复后自动补投，不需要重启服务。
+- 已发送记录的保留与清理仍不在本次范围：`status = 1` 的行会持续累积，后续按 `sent_at` 定期物理清理，待发送记录不按时间清理。

@@ -24,8 +24,9 @@ GoPulse/
 │   ├── router/          # 路由注册
 │   ├── middleware/      # 请求 ID、访问日志、异常恢复、请求体限制、限流、鉴权
 │   ├── response/        # 统一响应与错误码
-│   ├── outbox/          # 事务内事件写入（post_created、follow_created）
-│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注）
+│   ├── outbox/          # 事务内事件写入与消息信封（post_created、follow_created）
+│   ├── relay/           # outbox relay：轮询待发事件并投递到 RabbitMQ
+│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；notification：通知）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -100,6 +101,18 @@ make web-dev
 | `post.max_body_bytes` | `32768` | 发帖请求体上限（32 KiB），只用于 `POST /posts` |
 | `post.page.default_limit` | `20` | 帖子列表省略 `limit` 时的条数，至少为 `1` |
 | `post.page.max_limit` | `50` | 帖子列表单页条数上限，不小于默认值且不超过 `100` |
+| `relay.poll_interval` | `1s` | relay 空闲轮询间隔，也是失败退避起点，至少 `100ms` |
+| `relay.max_backoff` | `30s` | relay 连续失败的退避上限，不小于 `poll_interval` |
+| `relay.batch_size` | `100` | 单批事件数，1～1000 |
+| `relay.publish_timeout` | `5s` | 单批投递（从建连到关闭会话）的总超时 |
+| `relay.db_timeout` | `5s` | 每次 outbox 查询或批量标记的超时 |
+| `notification.page.default_limit` | `20` | 通知列表省略 `limit` 时的条数，至少为 `1` |
+| `notification.page.max_limit` | `50` | 通知列表单页上限，不小于默认值且不超过 `100` |
+| `notification.consumer.prefetch` | `10` | 消费者未确认消息上限，1～100 |
+| `notification.consumer.amqp_timeout` | `5s` | 每次订阅建立、确认或关闭操作的超时 |
+| `notification.consumer.db_timeout` | `5s` | 每条通知写入的超时 |
+| `notification.consumer.retry_backoff` | `1s` | 暂时错误的退避起点，至少 `100ms` |
+| `notification.consumer.max_retry_backoff` | `30s` | 暂时错误的退避上限，不小于起点 |
 
 ## 账号与鉴权
 
@@ -131,6 +144,10 @@ export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 | `GET` | `/api/v1/users/{userId}/posts` | 无 | 某人的帖子列表 |
 | `PUT` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 关注，幂等 |
 | `DELETE` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 取关，幂等 |
+| `GET` | `/api/v1/notifications` | JWT + session + 账号状态 | 通知列表，游标分页 |
+| `GET` | `/api/v1/notifications/unread-count` | JWT + session + 账号状态 | 未读通知数 |
+| `POST` | `/api/v1/notifications/{notificationId}/read` | JWT + session + 账号状态 | 单条标记已读，幂等 |
+| `POST` | `/api/v1/notifications/read-all` | JWT + session + 账号状态 | 全部标记已读，幂等 |
 
 ```bash
 # 注册
@@ -180,6 +197,47 @@ curl -s -X DELETE http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Author
 - `tx.Commit()` 报错返回 `503`，此时结果可能未知：帖子与事件可能已落库，
   未收到成功响应时重试可能创建重复帖子。
 - 关注自己返回 `400`；关注不存在或已禁用的用户返回 `404`；取关不校验目标状态。
+
+## 通知与异步链路
+
+关注通知不走同步写库，而是「事务内写 outbox → relay 投递 → 消费者落库」：
+
+```text
+PUT /api/v1/users/{userId}/follow
+  └─ 单事务：INSERT follows + INSERT outbox_events(follow_created)
+        ↓ relay 按 id 升序轮询 status = 0
+     gopulse.events (topic, durable) ──follow_created──▶ gopulse.notifications
+                                                              ↓ 消费者幂等写入
+                                                        notifications
+                                                              ↓ 永久错误
+                                                        gopulse.notifications.dlq
+```
+
+- relay 每个 `relay.poll_interval` 取一批待发事件，只有**收到正向 publisher confirm 且消息未被退回**时才把事件标记为 `status = 1` 并写入 `sent_at`；否则保持 `status = 0` 等下一轮重试。
+- 按事件类型区分 `mandatory`：`follow_created` 为 `true`（无路由时被退回，不标记已发送）；`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此**删除通知队列的绑定不会丢失关注事件**。
+- 投递是至少一次语义，消费端按通知 ID 幂等写入（`ON DUPLICATE KEY UPDATE id = id`）：重复投递不产生重复通知，也不会把已读改回未读。
+- 通知 ID 等于触发它的事件 ID，`created_at` 取事件时间，客户端可按 ID 稳定排序与去重。
+- 暂时错误（数据库超时等）nack 后重新入队并指数退避；消息无法解析或 payload 非法时直接拒绝进入死信队列，不阻塞后续消息。
+- RabbitMQ 不可用时关注请求仍然成功（事件留在 outbox），relay 在连接恢复后自动补投，**不需要重启服务**；此时 `unread-count` 会暂时偏低。
+- relay 与消费者在 HTTP 端口监听成功后启动，退出时先停 worker 再释放 MySQL/Redis/RabbitMQ，全部步骤共用 `app.shutdown_timeout`。
+
+```bash
+# 关注某人后读取自己的通知
+curl -s -X PUT http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/api/v1/notifications -H "Authorization: Bearer $TOKEN"
+curl -s 'http://localhost:8080/api/v1/notifications?limit=10&cursor='$NEXT_CURSOR -H "Authorization: Bearer $TOKEN"
+
+# 未读数、单条已读、全部已读（都幂等）
+curl -s http://localhost:8080/api/v1/notifications/unread-count -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://localhost:8080/api/v1/notifications/$NOTIFICATION_ID/read -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://localhost:8080/api/v1/notifications/read-all -H "Authorization: Bearer $TOKEN"
+```
+
+- 接收者 ID 只来自鉴权上下文：只能读取和标记自己的通知，别人的通知返回 `404`，不区分「不存在」与「无权访问」。
+- 通知列表与帖子列表一致：按 ID 倒序、`id < cursor` 游标分页、默认 20 条上限 50、末页 `next_cursor` 为 `null`、空列表返回 `[]`。
+- 通知由异步链路投递，关注成功后通常一秒内可见，但不与关注请求同时完成；集成测试与验收脚本需要轮询等待。
+- 目前只有关注会产生通知（`type = 3`），`type = 1`（点赞）与 `type = 2`（评论）为后续互动功能预留。
+- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
 
 ## 接口
 
@@ -250,7 +308,7 @@ go run ./cmd/migrate -action force -version 1
 - 时间统一存 UTC：MySQL 时区为 `+00:00`，连接串使用 `parseTime=true&loc=UTC`。
 - 关联字段不建外键，一致性由业务保证。
 - 表结构通过 `migrations/` 版本化管理，不直接改库。
-- 业务事件先写 `outbox_events`，再由投递器发往 RabbitMQ；消费端按事件 ID 幂等。
+- 业务事件先写 `outbox_events`，再由 `internal/relay` 投递到 RabbitMQ；消费端按事件 ID 幂等。
 - HTTP 响应统一走 `internal/response`，错误码与 HTTP 状态码成对定义。
 - 业务模块放在 `internal/modules/`，按 `handler`、`service`、`repository` 分层，并在 `internal/router/v1.go` 注册。
 - 鉴权身份统一用 `auth.IdentityFromContext(ctx)` 读取，不接受客户端在请求体或查询参数中指定用户 ID。
@@ -270,4 +328,9 @@ go run ./cmd/migrate -action force -version 1
 - [x] 正文 1～2000 码点通过，2001 码点、全空白、含 NUL 返回 400；2000 个转义 emoji 的请求体通过
 - [x] 关注幂等并写入 `follow_created` 事件，并发关注只产生一条关系与一个事件
 - [x] 取关物理删除关系、不写事件，重复取关与目标已禁用时仍返回 200
+- [x] 关注事件由 relay 投递到 RabbitMQ，仅在正向确认且消息未被退回时标记已发送
+- [x] 运行中删除通知绑定后关注：消息被退回、事件保持 `status = 0`；恢复绑定后重投并生成通知
+- [x] 停止 RabbitMQ 后关注：事件保持待发送，恢复后自动投递并生成通知，无需重启服务
+- [x] 消费者按事件 ID 幂等写入，重复投递不产生重复通知、不重置已读状态
+- [x] 通知列表、未读数、单条已读、全部已读可用；别人的通知返回 404
 - [x] `make vet`、`make test`、`make build` 通过

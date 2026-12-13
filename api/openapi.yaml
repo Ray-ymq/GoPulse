@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.3.0
+  version: 0.4.0
   description: |
-    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子与关注接口，
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注与通知接口，
     业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
   contact:
     name: GoPulse
@@ -23,6 +23,8 @@ tags:
     description: 发帖、帖子详情与列表
   - name: follow
     description: 关注与取关
+  - name: notification
+    description: 通知列表、未读数与已读标记
 security:
   - bearerAuth: []
 paths:
@@ -461,6 +463,141 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications:
+    get:
+      tags: [notification]
+      summary: 通知列表
+      description: |
+        返回当前用户收到的通知，按通知 ID 倒序，使用游标分页，不使用 `OFFSET`，不返回总数。
+
+        - 接收者 ID 只来自鉴权上下文，不接受查询参数指定；只能读到自己的通知。
+        - `limit`：省略时取 `notification.page.default_limit`（默认 20），必须是
+          1～`notification.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        - `cursor`：省略表示第一页；非空时必须是正十进制整数，作为 `id < cursor` 的边界，
+          不校验该 ID 是否存在；客户端原样回传 `next_cursor` 即可。
+        - 查询时多取一条判断是否还有下一页；已到末页时 `next_cursor` 为 `null`。
+        - `items` 为空时返回 `[]`，不是 `null`。
+        - 通知由异步链路投递：关注成功后先写 `outbox_events`，再由 relay 投递到 RabbitMQ、
+          由消费者落库，通常在一秒内可见，但不保证与关注请求同时完成。
+        - 投递是至少一次语义，消费端按通知 ID 幂等写入：重复投递不会产生重复通知，
+          也不会把已读改回未读。
+      operationId: listNotifications
+      parameters:
+        - $ref: '#/components/parameters/NotificationCursor'
+        - $ref: '#/components/parameters/NotificationLimit'
+      responses:
+        '200':
+          description: 通知列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/unread-count:
+    get:
+      tags: [notification]
+      summary: 未读通知数
+      description: |
+        返回当前用户的未读通知数量，`is_read = 0` 的记录数。
+
+        - 接收者 ID 只来自鉴权上下文。
+        - 只统计本人通知，不区分通知类型。
+        - 该接口只读，不改变任何已读状态。
+      operationId: getUnreadNotificationCount
+      responses:
+        '200':
+          description: 未读数
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCountResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/read-all:
+    post:
+      tags: [notification]
+      summary: 全部标记已读
+      description: |
+        把当前用户的所有未读通知标记为已读，幂等：没有未读通知时同样返回成功。
+
+        - 接收者 ID 只来自鉴权上下文，不会影响其他人的通知。
+        - `updated_count` 是本次实际由未读改为已读的条数，重复调用为 `0`。
+        - 该操作不可撤销，不区分通知类型。
+      operationId: markAllNotificationsRead
+      responses:
+        '200':
+          description: 标记完成，返回实际更新条数
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadAllResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/{notificationId}/read:
+    post:
+      tags: [notification]
+      summary: 标记单条通知已读
+      description: |
+        把指定通知标记为已读，幂等：已经是已读时重复调用同样返回成功。
+
+        - `notificationId` 必须是正十进制整数，不接受符号、空白与前导零，否则返回 `400`。
+        - 只能操作自己的通知：通知不存在、属于其他用户都返回 `404`，对外不区分具体原因。
+        - 成功后不返回 `data`。
+      operationId: markNotificationRead
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: 标记成功，不返回 data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -516,6 +653,35 @@ components:
       description: |
         单页条数，省略时取 `post.page.default_limit`（默认 20）。
         必须是 1～`post.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      description: 通知 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2132040722734387201']
+    NotificationCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，作为 `id < cursor` 的边界；省略表示第一页。
+        必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    NotificationLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `notification.page.default_limit`（默认 20）。
+        必须是 1～`notification.page.max_limit`（默认 50）的整数，越界返回 `400`。
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
@@ -588,7 +754,7 @@ components:
     NotFound:
       description: |
         资源不存在（`40401`）：帖子不存在或已删除、作者行缺失、用户不存在、
-        关注目标不存在或已禁用。对外不区分具体原因。
+        关注目标不存在或已禁用、通知不存在或属于其他用户。对外不区分具体原因。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -982,3 +1148,110 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/FollowState'
+    NotificationActor:
+      type: object
+      description: 通知的触发者信息，随通知一次 JOIN 返回
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2132040722340122624']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+    Notification:
+      type: object
+      description: |
+        一条通知。通知 ID 与触发它的事件 ID 相同，`created_at` 取事件发生时间，
+        因此客户端可以按 ID 稳定排序与去重。
+      required: [id, type, actor, is_read, created_at]
+      properties:
+        id:
+          type: string
+          description: 通知 ID 的十进制字符串，等于事件 ID
+          examples: ['2132040722734387201']
+        type:
+          type: integer
+          enum: [1, 2, 3]
+          description: |
+            通知类型：`1` 点赞、`2` 评论、`3` 关注。
+            当前只有关注（`follow_created`）会真正产生通知，`1` 与 `2` 为后续互动功能预留。
+        actor:
+          $ref: '#/components/schemas/NotificationActor'
+        post_id:
+          type: string
+          description: 关联帖子 ID，仅在通知与帖子相关时返回
+          examples: ['2131807509009141760']
+        comment_id:
+          type: string
+          description: 关联评论 ID，仅在通知与评论相关时返回
+          examples: ['2131807509009141760']
+        is_read:
+          type: boolean
+          description: 是否已读；新通知为 false
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+    NotificationPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 通知列表，为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Notification'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: 有更多数据时是本页最后一条通知的十进制 ID，已到末页时为 `null`
+          examples: ['2132040722734387201']
+    NotificationPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/NotificationPage'
+    UnreadCount:
+      type: object
+      required: [unread_count]
+      properties:
+        unread_count:
+          type: integer
+          minimum: 0
+          description: 未读通知条数
+    UnreadCountResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/UnreadCount'
+    ReadAllResult:
+      type: object
+      required: [updated_count]
+      properties:
+        updated_count:
+          type: integer
+          minimum: 0
+          description: 本次实际由未读改为已读的条数，重复调用为 0
+    ReadAllResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadAllResult'
