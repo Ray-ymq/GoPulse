@@ -23,10 +23,11 @@ var (
 	nodeErr  error
 )
 
-// testNode 返回包内共享的雪花节点，避免不同测试生成重复 ID。
+// testNode 返回包内共享的雪花节点。
+// 仓储测试使用节点 1001，与 post 包的 1000 区分，避免 outbox ID 冲突。
 func testNode(t *testing.T) *snowflake.Node {
 	t.Helper()
-	nodeOnce.Do(func() { sharedID, nodeErr = snowflake.NewNode(1) })
+	nodeOnce.Do(func() { sharedID, nodeErr = snowflake.NewNode(1001) })
 	if nodeErr != nil {
 		t.Fatalf("创建雪花节点失败: %v", nodeErr)
 	}
