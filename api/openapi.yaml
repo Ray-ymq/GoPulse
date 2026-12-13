@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.2.0
+  version: 0.3.0
   description: |
-    GoPulse 社交社区平台接口定义。当前包含基础检查接口与账号接口，
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子与关注接口，
     业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
   contact:
     name: GoPulse
@@ -19,6 +19,10 @@ tags:
     description: 注册、登录与登出
   - name: user
     description: 当前用户资料
+  - name: post
+    description: 发帖、帖子详情与列表
+  - name: follow
+    description: 关注与取关
 security:
   - bearerAuth: []
 paths:
@@ -241,6 +245,222 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts:
+    post:
+      tags: [post]
+      summary: 发帖
+      description: |
+        创建帖子，返回帖子对象（含作者与互动计数），成功返回 `200`。
+
+        - `content`：必填，去除首尾 Unicode 空白后 1～2000 个 Unicode 码点，不得包含 NUL（U+0000）。
+          正文按纯文本保存：不做 HTML 转义、不解析 Markdown、不合并内部空白与换行；
+          长度按码点计算，组合 emoji 可能占用多个码点。
+        - 作者 ID 只来自鉴权上下文，不接受请求体或查询参数指定。
+        - `created_at` 取帖子 ID 的毫秒时间，`updated_at` 与之相同；新帖 `status = 0`，
+          三个互动计数均为 `0`，响应不包含 `status`。
+        - 请求体上限默认 32 KiB（`post.max_body_bytes`）。请求体检查在鉴权之前完成，
+          超限返回 `413`，不查 session、不访问 MySQL；未登录但请求体超限同样返回 `413`。
+        - 提交报错返回 `503`，此时结果可能未知：帖子与事件可能已落库，
+          客户端重试可能创建重复帖子。未收到成功响应时请先确认再重试。
+      operationId: createPost
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+      responses:
+        '200':
+          description: 创建成功，返回帖子对象
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [post]
+      summary: 最新帖子列表
+      description: |
+        按帖子 ID 倒序返回可见帖子，使用游标分页，不使用 `OFFSET`，不返回总数。
+
+        - `limit`：省略时取 `post.page.default_limit`（默认 20），必须是 1～`post.page.max_limit`
+          （默认 50）的整数，越界返回 `400`。
+        - `cursor`：省略表示第一页；非空时必须是正十进制整数，作为 `id < cursor` 的边界，
+          不校验该 ID 是否存在；客户端原样回传 `next_cursor` 即可。
+        - 查询时多取一条判断是否还有下一页；已到末页时 `next_cursor` 为 `null`。
+        - `items` 为空时返回 `[]`，不是 `null`。
+        - 只返回 `status = 0` 的帖子；作者被禁用不影响其历史帖子的可见性。
+        - 可见帖子集合不变时，沿服务端返回的游标完整翻页不重复、不遗漏。并发写入下不保证
+          各页来自同一快照：ID 大于等于当前游标的新提交帖子不会进入后续页，延迟提交的帖子
+          可能被本轮翻页遗漏，客户端可重新从第一页读取。
+      operationId: listPosts
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}:
+    get:
+      tags: [post]
+      summary: 帖子详情
+      description: |
+        返回帖子与作者信息。只返回 `status = 0` 的帖子：已删除与不存在同样返回 `404`，
+        不区分具体原因；作者行缺失时同样按 `404` 处理。响应不包含 `status`。
+      operationId: getPost
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 帖子详情
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/posts:
+    get:
+      tags: [post]
+      summary: 某人的帖子列表
+      description: |
+        返回指定用户的可见帖子，结构与参数同全局列表，查询走 `idx_user(user_id, id)`。
+
+        - 作者不存在时返回 `404`，避免把无效 ID 当成空列表。
+        - 只返回该作者 `status = 0` 的帖子；作者被禁用不影响历史帖子的可见性。
+        - 路径参数不接受 `me`，读取自己的帖子请使用自己的用户 ID。
+      operationId: listUserPosts
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 该作者的帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/follow:
+    put:
+      tags: [follow]
+      summary: 关注用户
+      description: |
+        关注目标用户，幂等：重复关注返回 `200`，不新增关系、不重复写事件。
+
+        - 关注者 ID 只来自鉴权上下文，目标用户 ID 来自路径参数。
+        - 不能关注自己：目标 ID 等于当前用户 ID 时返回 `400`。
+        - 目标用户必须存在且未被禁用，不存在与已禁用统一返回 `404`。
+        - 关注关系由唯一索引 `uk_pair(follower_id, followee_id)` 约束，并发重复关注只有一个
+          请求写入关系与 `follow_created` 事件。
+        - 本次不返回关注计数。
+      operationId: followUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 关注成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [follow]
+      summary: 取关用户
+      description: |
+        删除关注关系，幂等：关系不存在、重复取关都返回 `200`，`following` 为 `false`。
+
+        - 不查询目标用户的存在性与状态：目标已禁用或不存在时仍执行删除。
+        - 取关物理删除关系，不写任何事件，已产生的通知也不撤回。
+        - 取关后重新关注视为新关系，会写入新的事件与新通知。
+      operationId: unfollowUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 取关成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -260,6 +480,45 @@ components:
       schema:
         type: integer
         minimum: 1
+  parameters:
+    PostId:
+      name: postId
+      in: path
+      required: true
+      description: 帖子 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2131807509009141760']
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: 用户 ID，必须是正十进制整数，不接受符号、空白与前导零；不接受 `me`
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2131807509009141760']
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，作为 `id < cursor` 的边界；省略表示第一页。
+        必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `post.page.default_limit`（默认 20）。
+        必须是 1～`post.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
   responses:
     BadRequest:
       description: JSON、字段类型或字段值不符合要求（`40001`）
@@ -326,8 +585,30 @@ components:
                 code: 40901
                 message: 用户名已存在
                 request_id: f19a87d144dc53eb25e2e869f504c7ef
+    NotFound:
+      description: |
+        资源不存在（`40401`）：帖子不存在或已删除、作者行缺失、用户不存在、
+        关注目标不存在或已禁用。对外不区分具体原因。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            postNotFound:
+              value:
+                code: 40401
+                message: 帖子不存在
+                request_id: 8f2a1c9d7e6b5a403122334455667788
+            userNotFound:
+              value:
+                code: 40401
+                message: 用户不存在
+                request_id: 1a2b3c4d5e6f708192a3b4c5d6e7f801
     PayloadTooLarge:
-      description: 请求体超过 `auth.max_body_bytes`（`41301`）
+      description: 请求体超过配置的字节上限（`auth.max_body_bytes` 或 `post.max_body_bytes`）（`41301`）
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -587,3 +868,117 @@ components:
           type: string
           maxLength: 255
           description: 空字符串表示清空
+    CreatePostRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: |
+            正文，必填。去除首尾 Unicode 空白后长度为 1～2000 个 Unicode 码点，
+            不得包含 NUL（U+0000）；按纯文本保存，不做 HTML 转义、不解析 Markdown。
+            `null` 与缺少字段返回同一条错误。
+          minLength: 1
+          maxLength: 2000
+          examples: ['今天也要好好写代码']
+    PostAuthor:
+      type: object
+      description: 帖子作者信息，随帖子一次 JOIN 返回
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+    Post:
+      type: object
+      description: 帖子。不包含 status：只有可见帖子会被返回。
+      required: [id, content, author, like_count, comment_count, collect_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: 帖子 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        content:
+          type: string
+          description: 去除首尾空白后的正文
+          maxLength: 2000
+        author:
+          $ref: '#/components/schemas/PostAuthor'
+        like_count:
+          type: integer
+          minimum: 0
+          description: 点赞数；本次新建帖子均为 0
+        comment_count:
+          type: integer
+          minimum: 0
+          description: 评论数；本次新建帖子均为 0
+        collect_count:
+          type: integer
+          minimum: 0
+          description: 收藏数；本次新建帖子均为 0
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+    PostPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 帖子列表，为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: 有更多数据时是本页最后一条帖子的十进制 ID，已到末页时为 `null`
+          examples: ['2131807509009141760']
+    PostResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Post'
+    PostPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PostPage'
+    FollowState:
+      type: object
+      description: 关注状态。本次不返回关注计数。
+      required: [following]
+      properties:
+        following:
+          type: boolean
+          description: 关注后为 true，取关后为 false
+    FollowStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FollowState'

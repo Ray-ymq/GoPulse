@@ -196,3 +196,23 @@ CREATE TABLE outbox_events (
 | `like_created` | 对另一位用户的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
 | `comment_created` | 对另一位用户的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
 | `follow_created` | 新增关注 | `actor_id`（关注者）、`receiver_id`（被关注者） |
+
+### 事件写入时机与事务边界
+
+业务行与事件行必须在同一个 `*sql.Tx` 内提交，任一语句失败都回滚；不能出现“业务行已写入但没有事件”或“事件已写入但业务行不存在”。事务内固定先写业务行、再写 outbox 行，各模块保持同一顺序，避免交叉持锁。
+
+| 操作 | 同一事务内的写入 | 事件 |
+|---|---|---|
+| 发帖 | `INSERT posts` → `INSERT outbox_events` | `post_created` |
+| 首次关注 | 校验 `users` → `INSERT follows` → `INSERT outbox_events` | `follow_created` |
+| 重复关注 | `INSERT follows` 触发 1062 后回滚 | 无 |
+| 取关 | 单条 `DELETE follows`，不需要显式事务 | 无 |
+
+- 事件 ID 单独生成雪花 ID，不复用帖子 ID 或关系 ID；该 ID 之后作为 MQ `message_id` 与 `notifications.id`，必须唯一且重投不变。
+- `payload` 中所有 ID 使用十进制字符串，不带前导零、不做 20 位补零；`published_at_ms` 是 JSON 数字，等于 `posts.created_at.UnixMilli()`，即帖子 ID 的毫秒时间。
+- 写入时 `status = 0`、`sent_at = NULL`，`created_at` 与对应业务行的时间一致。
+- 事件由 `internal/outbox` 统一序列化与写入，业务模块只构造类型与 payload，不手写 outbox SQL。
+- `tx.Commit()` 返回错误时结果可能未知：数据库可能已提交，`Rollback()` 也无法撤销已提交的事务，不能据此认定业务行与事件未落库；接口对此返回 `503`。
+- 重复关注依赖 `uk_pair`：捕获 1062 后回滚事务并返回成功，不把冲突暴露给客户端，也不产生重复事件。
+- 取关物理删除关系，基线没有 `follow_deleted` 事件类型，因此取关不写 outbox，已产生的通知也不撤回。
+- 本次不包含投递器：事件停留在待发送状态，由后续 relay 按 `idx_status(status, id)` 顺序发送；已发送记录的清理也不在本次范围。

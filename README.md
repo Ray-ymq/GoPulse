@@ -24,7 +24,8 @@ GoPulse/
 │   ├── router/          # 路由注册
 │   ├── middleware/      # 请求 ID、访问日志、异常恢复、请求体限制、限流、鉴权
 │   ├── response/        # 统一响应与错误码
-│   └── modules/         # 业务模块（user：账号注册、登录与资料）
+│   ├── outbox/          # 事务内事件写入（post_created、follow_created）
+│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -96,6 +97,9 @@ make web-dev
 | `auth.rate_limit.register_ip_limit` | `5` | 每个 IP 每个窗口可通过的注册请求数 |
 | `auth.rate_limit.login_ip_limit` | `30` | 每个 IP 每个窗口可通过的登录请求数 |
 | `auth.rate_limit.login_username_limit` | `10` | 每个用户名每个窗口可通过的登录请求数 |
+| `post.max_body_bytes` | `32768` | 发帖请求体上限（32 KiB），只用于 `POST /posts` |
+| `post.page.default_limit` | `20` | 帖子列表省略 `limit` 时的条数，至少为 `1` |
+| `post.page.max_limit` | `50` | 帖子列表单页条数上限，不小于默认值且不超过 `100` |
 
 ## 账号与鉴权
 
@@ -121,6 +125,12 @@ export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 | `POST` | `/api/v1/auth/logout` | JWT | 撤销当前 Token 的登录态 |
 | `GET` | `/api/v1/users/me` | JWT + session + 账号状态 | 获取当前用户资料 |
 | `PATCH` | `/api/v1/users/me` | JWT + session + 账号状态 | 修改昵称、头像与简介 |
+| `POST` | `/api/v1/posts` | JWT + session + 账号状态 | 发帖，返回帖子对象 |
+| `GET` | `/api/v1/posts` | 无 | 最新帖子列表，游标分页 |
+| `GET` | `/api/v1/posts/{postId}` | 无 | 帖子详情 |
+| `GET` | `/api/v1/users/{userId}/posts` | 无 | 某人的帖子列表 |
+| `PUT` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 关注，幂等 |
+| `DELETE` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 取关，幂等 |
 
 ```bash
 # 注册
@@ -141,6 +151,35 @@ curl -s -X PATCH http://localhost:8080/api/v1/users/me -H "Authorization: Bearer
 # 登出
 curl -s -X POST http://localhost:8080/api/v1/auth/logout -H "Authorization: Bearer $TOKEN"
 ```
+
+## 帖子与关注
+
+```bash
+# 发帖：正文去除首尾空白后 1～2000 个 Unicode 码点，请求体上限 32 KiB
+POST_ID=$(curl -s -X POST http://localhost:8080/api/v1/posts \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"content":"第一条 GoPulse"}' | jq -r '.data.id')
+
+# 详情、最新列表、某人列表
+curl -s http://localhost:8080/api/v1/posts/$POST_ID
+curl -s 'http://localhost:8080/api/v1/posts?limit=2'
+curl -s "http://localhost:8080/api/v1/posts?limit=2&cursor=$NEXT_CURSOR"
+curl -s http://localhost:8080/api/v1/users/$USER_ID/posts
+
+# 关注与取关：都幂等，重复调用返回 200
+curl -s -X PUT http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Authorization: Bearer $TOKEN"
+curl -s -X DELETE http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Authorization: Bearer $TOKEN"
+```
+
+- 发帖在单个事务内写 `posts` 与 `outbox_events`（`post_created`），关注同理写入 `follow_created`；
+  取关只删除关系，不写事件。
+- `created_at` 取帖子 ID 的毫秒时间，`updated_at` 与之相同；响应时间按 RFC 3339 输出，不带毫秒。
+- 只返回 `status = 0` 的帖子：已删除与不存在都返回 `404`，响应不含 `status`。
+- 列表按帖子 ID 倒序、游标分页（`id < cursor`），默认 20 条、上限 50，`next_cursor` 末页为 `null`。
+- 发帖先做请求体大小检查再鉴权：未登录且请求体超限同样返回 `413`。
+- `tx.Commit()` 报错返回 `503`，此时结果可能未知：帖子与事件可能已落库，
+  未收到成功响应时重试可能创建重复帖子。
+- 关注自己返回 `400`；关注不存在或已禁用的用户返回 `404`；取关不校验目标状态。
 
 ## 接口
 
@@ -226,3 +265,9 @@ go run ./cmd/migrate -action force -version 1
 - [x] JWT + Redis session 鉴权；登出后旧 Token 立即失效
 - [x] 注册与登录按 IP、用户名限流，超限返回 429 与 `Retry-After`
 - [x] 请求体超限返回 413；缺少 JWT 密钥时服务在监听前失败，迁移不受影响
+- [x] 发帖写入 `posts` 与同事务的 `post_created` 事件；`created_at` 等于帖子 ID 的毫秒时间
+- [x] 帖子详情与列表只返回正常帖子，游标分页不重复、不遗漏，末页 `next_cursor` 为 `null`
+- [x] 正文 1～2000 码点通过，2001 码点、全空白、含 NUL 返回 400；2000 个转义 emoji 的请求体通过
+- [x] 关注幂等并写入 `follow_created` 事件，并发关注只产生一条关系与一个事件
+- [x] 取关物理删除关系、不写事件，重复取关与目标已禁用时仍返回 200
+- [x] `make vet`、`make test`、`make build` 通过
