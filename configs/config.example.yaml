@@ -9,6 +9,9 @@ app:
   write_timeout: 15s
   idle_timeout: 60s
   shutdown_timeout: 10s
+  # 可信反向代理的 IP 或 CIDR，默认空列表表示不信任任何代理，
+  # 此时只使用直接连接的对端 IP，忽略 X-Forwarded-For 与 X-Real-IP。
+  trusted_proxies: []
 
 log:
   level: info               # debug / info / warn / error
@@ -41,3 +44,17 @@ rabbitmq:
 
 snowflake:
   node_id: 1                # 多实例部署时每个实例必须不同，范围 0-1023
+
+auth:
+  # 必填，至少 32 字节的随机密钥，不得写入仓库。
+  # 建议用环境变量注入：GOPULSE_AUTH_JWT_SECRET
+  # 生成示例：openssl rand -base64 48
+  jwt_secret: ""
+  jwt_issuer: gopulse       # 签发方，必须与校验时一致
+  token_ttl: 24h            # 登录态有效期，至少 1s，不自动续期
+  max_body_bytes: 16384     # 注册、登录、编辑资料的请求体字节上限（16 KiB）
+  rate_limit:
+    window: 1m              # 各限流维度的计数窗口，至少 1s
+    register_ip_limit: 5    # 每个 IP 在窗口内可通过的注册请求数
+    login_ip_limit: 30      # 每个 IP 在窗口内可通过的登录请求数
+    login_username_limit: 10 # 每个用户名在窗口内可通过的登录请求数

@@ -28,6 +28,9 @@ const (
 	EnvDevelopment = "development"
 	EnvTest        = "test"
 	EnvProduction  = "production"
+
+	// MinJWTSecretBytes 是 JWT 签名密钥的最小字节数。
+	MinJWTSecretBytes = 32
 )
 
 // Config 是服务运行所需的全部配置。
@@ -39,6 +42,7 @@ type Config struct {
 	Redis     RedisConfig     `mapstructure:"redis"`
 	RabbitMQ  RabbitMQConfig  `mapstructure:"rabbitmq"`
 	Snowflake SnowflakeConfig `mapstructure:"snowflake"`
+	Auth      AuthConfig      `mapstructure:"auth"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -49,6 +53,29 @@ type AppConfig struct {
 	WriteTimeout    time.Duration `mapstructure:"write_timeout"`
 	IdleTimeout     time.Duration `mapstructure:"idle_timeout"`
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+	// TrustedProxies 是可信反向代理的 IP 或 CIDR 列表，为空时禁用可信代理。
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
+}
+
+// AuthConfig 是账号鉴权与注册登录防护参数。
+type AuthConfig struct {
+	// JWTSecret 是 HS256 签名密钥，必须由配置文件或环境变量注入，没有默认值。
+	JWTSecret string `mapstructure:"jwt_secret"`
+	JWTIssuer string `mapstructure:"jwt_issuer"`
+	// TokenTTL 是登录态有效期，过期后需要重新登录。
+	TokenTTL time.Duration `mapstructure:"token_ttl"`
+	// MaxBodyBytes 是注册、登录和编辑资料共用的请求体字节上限。
+	MaxBodyBytes int64           `mapstructure:"max_body_bytes"`
+	RateLimit    RateLimitConfig `mapstructure:"rate_limit"`
+}
+
+// RateLimitConfig 是注册与登录的限流参数。
+type RateLimitConfig struct {
+	// Window 是各限流维度的计数窗口，从 Key 首次计数时开始。
+	Window             time.Duration `mapstructure:"window"`
+	RegisterIPLimit    int           `mapstructure:"register_ip_limit"`
+	LoginIPLimit       int           `mapstructure:"login_ip_limit"`
+	LoginUsernameLimit int           `mapstructure:"login_username_limit"`
 }
 
 // LogConfig 是日志输出参数。
@@ -237,7 +264,75 @@ func (c *Config) Validate() error {
 		add("snowflake.node_id 必须在 0-1023 之间，当前为 %d", c.Snowflake.NodeID)
 	}
 
+	for _, proxy := range c.App.TrustedProxies {
+		if err := validateTrustedProxy(proxy); err != nil {
+			add("app.trusted_proxies 第 %q 项不合法: %v", proxy, err)
+		}
+	}
+
 	return errors.Join(errs...)
+}
+
+// validateTrustedProxy 校验单个可信代理配置，只接受具体 IP 或 CIDR。
+func validateTrustedProxy(proxy string) error {
+	trimmed := strings.TrimSpace(proxy)
+	if trimmed == "" {
+		return errors.New("不能为空")
+	}
+	if trimmed != proxy {
+		return errors.New("不能包含首尾空白")
+	}
+	if trimmed == "*" {
+		return errors.New("不允许信任全部来源")
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		return nil
+	}
+	_, network, err := net.ParseCIDR(trimmed)
+	if err != nil {
+		return errors.New("必须是 IP 或 CIDR")
+	}
+	if ones, bits := network.Mask.Size(); ones == 0 {
+		return fmt.Errorf("不允许信任全部来源（%d 位网段掩码为 0）", bits)
+	}
+	return nil
+}
+
+// ValidateAuth 校验 HTTP 服务特有的认证与限流配置。
+// 与 Validate 分开，使不提供 JWT 密钥的迁移命令仍可执行。
+func (c *Config) ValidateAuth() error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	if len(c.Auth.JWTSecret) < MinJWTSecretBytes {
+		add("auth.jwt_secret 至少需要 %d 字节，当前为 %d 字节；可通过 GOPULSE_AUTH_JWT_SECRET 注入",
+			MinJWTSecretBytes, len(c.Auth.JWTSecret))
+	}
+	if strings.TrimSpace(c.Auth.JWTIssuer) == "" {
+		add("auth.jwt_issuer 不能为空")
+	}
+	if c.Auth.TokenTTL < time.Second {
+		add("auth.token_ttl 至少为 1s，当前为 %s", c.Auth.TokenTTL)
+	}
+	if c.Auth.MaxBodyBytes <= 0 {
+		add("auth.max_body_bytes 必须为正整数，当前为 %d", c.Auth.MaxBodyBytes)
+	}
+	if c.Auth.RateLimit.Window < time.Second {
+		add("auth.rate_limit.window 至少为 1s，当前为 %s", c.Auth.RateLimit.Window)
+	}
+	validatePositiveInt(add, "auth.rate_limit.register_ip_limit", c.Auth.RateLimit.RegisterIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.login_ip_limit", c.Auth.RateLimit.LoginIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.login_username_limit", c.Auth.RateLimit.LoginUsernameLimit)
+
+	return errors.Join(errs...)
+}
+
+func validatePositiveInt(add func(string, ...any), name string, value int) {
+	if value <= 0 {
+		add("%s 必须为正整数，当前为 %d", name, value)
+	}
 }
 
 func validatePositive(add func(string, ...any), name string, value time.Duration) {
@@ -253,6 +348,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("app.write_timeout", 15*time.Second)
 	v.SetDefault("app.idle_timeout", 60*time.Second)
 	v.SetDefault("app.shutdown_timeout", 10*time.Second)
+	v.SetDefault("app.trusted_proxies", []string{})
 
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "console")
@@ -279,4 +375,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("rabbitmq.dial_timeout", 5*time.Second)
 
 	v.SetDefault("snowflake.node_id", 1)
+
+	v.SetDefault("auth.jwt_secret", "")
+	v.SetDefault("auth.jwt_issuer", "gopulse")
+	v.SetDefault("auth.token_ttl", 24*time.Hour)
+	v.SetDefault("auth.max_body_bytes", 16384)
+	v.SetDefault("auth.rate_limit.window", time.Minute)
+	v.SetDefault("auth.rate_limit.register_ip_limit", 5)
+	v.SetDefault("auth.rate_limit.login_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.login_username_limit", 10)
 }

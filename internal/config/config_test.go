@@ -128,6 +128,208 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestLoadAuthDefaults(t *testing.T) {
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载默认配置失败: %v", err)
+	}
+
+	if cfg.Auth.JWTSecret != "" {
+		t.Errorf("auth.jwt_secret 不应有默认值，实际为 %q", cfg.Auth.JWTSecret)
+	}
+	if cfg.Auth.JWTIssuer != "gopulse" {
+		t.Errorf("auth.jwt_issuer = %q, want gopulse", cfg.Auth.JWTIssuer)
+	}
+	if cfg.Auth.TokenTTL != 24*time.Hour {
+		t.Errorf("auth.token_ttl = %s, want 24h", cfg.Auth.TokenTTL)
+	}
+	if cfg.Auth.MaxBodyBytes != 16384 {
+		t.Errorf("auth.max_body_bytes = %d, want 16384", cfg.Auth.MaxBodyBytes)
+	}
+	if cfg.Auth.RateLimit.Window != time.Minute {
+		t.Errorf("auth.rate_limit.window = %s, want 1m", cfg.Auth.RateLimit.Window)
+	}
+	if cfg.Auth.RateLimit.RegisterIPLimit != 5 ||
+		cfg.Auth.RateLimit.LoginIPLimit != 30 ||
+		cfg.Auth.RateLimit.LoginUsernameLimit != 10 {
+		t.Errorf("限流默认值异常: %+v", cfg.Auth.RateLimit)
+	}
+	if len(cfg.App.TrustedProxies) != 0 {
+		t.Errorf("app.trusted_proxies 默认为空，实际为 %v", cfg.App.TrustedProxies)
+	}
+}
+
+func TestLoadAuthFromEnvOnly(t *testing.T) {
+	// 未创建本地配置文件时，认证与限流配置必须能只靠环境变量生效。
+	t.Setenv("GOPULSE_AUTH_JWT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("GOPULSE_AUTH_JWT_ISSUER", "custom")
+	t.Setenv("GOPULSE_AUTH_TOKEN_TTL", "2h")
+	t.Setenv("GOPULSE_AUTH_MAX_BODY_BYTES", "1024")
+	t.Setenv("GOPULSE_AUTH_RATE_LIMIT_WINDOW", "30s")
+	t.Setenv("GOPULSE_AUTH_RATE_LIMIT_REGISTER_IP_LIMIT", "1")
+	t.Setenv("GOPULSE_AUTH_RATE_LIMIT_LOGIN_IP_LIMIT", "2")
+	t.Setenv("GOPULSE_AUTH_RATE_LIMIT_LOGIN_USERNAME_LIMIT", "3")
+	t.Setenv("GOPULSE_APP_TRUSTED_PROXIES", "10.0.0.1,192.168.0.0/16")
+
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("环境变量应提供合法的认证配置: %v", err)
+	}
+
+	if cfg.Auth.JWTIssuer != "custom" || cfg.Auth.TokenTTL != 2*time.Hour || cfg.Auth.MaxBodyBytes != 1024 {
+		t.Errorf("认证配置未从环境变量读取: %+v", cfg.Auth)
+	}
+	if cfg.Auth.RateLimit.Window != 30*time.Second ||
+		cfg.Auth.RateLimit.RegisterIPLimit != 1 ||
+		cfg.Auth.RateLimit.LoginIPLimit != 2 ||
+		cfg.Auth.RateLimit.LoginUsernameLimit != 3 {
+		t.Errorf("限流配置未从环境变量读取: %+v", cfg.Auth.RateLimit)
+	}
+	if got := strings.Join(cfg.App.TrustedProxies, ","); got != "10.0.0.1,192.168.0.0/16" {
+		t.Errorf("app.trusted_proxies = %q", got)
+	}
+}
+
+func TestValidateAuthRejectsInvalidConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*Config)
+		wantMsg string
+	}{
+		{"缺少密钥", func(c *Config) { c.Auth.JWTSecret = "" }, "auth.jwt_secret"},
+		{"密钥过短", func(c *Config) { c.Auth.JWTSecret = strings.Repeat("s", 31) }, "auth.jwt_secret"},
+		{"签发方为空", func(c *Config) { c.Auth.JWTIssuer = " " }, "auth.jwt_issuer"},
+		{"有效期过短", func(c *Config) { c.Auth.TokenTTL = 0 }, "auth.token_ttl"},
+		{"请求体上限非正", func(c *Config) { c.Auth.MaxBodyBytes = 0 }, "auth.max_body_bytes"},
+		{"窗口过短", func(c *Config) { c.Auth.RateLimit.Window = 0 }, "auth.rate_limit.window"},
+		{"注册配额非正", func(c *Config) { c.Auth.RateLimit.RegisterIPLimit = 0 }, "auth.rate_limit.register_ip_limit"},
+		{"登录 IP 配额非正", func(c *Config) { c.Auth.RateLimit.LoginIPLimit = 0 }, "auth.rate_limit.login_ip_limit"},
+		{"登录用户名配额非正", func(c *Config) { c.Auth.RateLimit.LoginUsernameLimit = 0 }, "auth.rate_limit.login_username_limit"},
+	}
+
+	base, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载默认配置失败: %v", err)
+	}
+	base.Auth.JWTSecret = strings.Repeat("s", 32)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := *base
+			tc.mutate(&cfg)
+			err := cfg.ValidateAuth()
+			if err == nil {
+				t.Fatal("期望校验失败，实际通过")
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("错误信息 %q 未包含 %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestValidateAuthAcceptsValidConfig(t *testing.T) {
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载默认配置失败: %v", err)
+	}
+	cfg.Auth.JWTSecret = strings.Repeat("s", MinJWTSecretBytes)
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
+	}
+
+	// 共享配置校验不应要求 JWT 密钥，迁移命令依赖这一点。
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate 不应校验认证配置: %v", err)
+	}
+}
+
+func TestValidateTrustedProxies(t *testing.T) {
+	base, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载默认配置失败: %v", err)
+	}
+
+	valid := [][]string{
+		{"10.0.0.1"},
+		{"10.0.0.0/8", "192.168.1.0/24"},
+		{"::1"},
+		{"2001:db8::/32"},
+	}
+	for _, proxies := range valid {
+		cfg := *base
+		cfg.App.TrustedProxies = proxies
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("%v 应被接受，实际报错: %v", proxies, err)
+		}
+	}
+
+	invalid := [][]string{
+		{"*"},
+		{"0.0.0.0/0"},
+		{"::/0"},
+		{"not-an-ip"},
+		{" 10.0.0.1"},
+		{""},
+	}
+	for _, proxies := range invalid {
+		cfg := *base
+		cfg.App.TrustedProxies = proxies
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%v 应被拒绝", proxies)
+		}
+	}
+}
+
+func TestLoadAuthFromFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := []byte(`
+auth:
+  jwt_secret: "0123456789abcdef0123456789abcdef"
+  token_ttl: 90m
+  max_body_bytes: 2048
+  rate_limit:
+    window: 30s
+    login_ip_limit: 7
+app:
+  trusted_proxies:
+    - 10.0.0.0/8
+    - 127.0.0.1
+`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("写入临时配置失败: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("配置应通过认证校验: %v", err)
+	}
+	if cfg.Auth.TokenTTL != 90*time.Minute {
+		t.Errorf("auth.token_ttl = %s, want 90m", cfg.Auth.TokenTTL)
+	}
+	if cfg.Auth.MaxBodyBytes != 2048 {
+		t.Errorf("auth.max_body_bytes = %d, want 2048", cfg.Auth.MaxBodyBytes)
+	}
+	if cfg.Auth.RateLimit.Window != 30*time.Second {
+		t.Errorf("auth.rate_limit.window = %s, want 30s", cfg.Auth.RateLimit.Window)
+	}
+	if cfg.Auth.RateLimit.LoginIPLimit != 7 {
+		t.Errorf("auth.rate_limit.login_ip_limit = %d, want 7", cfg.Auth.RateLimit.LoginIPLimit)
+	}
+	if cfg.Auth.JWTIssuer != "gopulse" {
+		t.Errorf("未覆盖的 auth.jwt_issuer 应保留默认值，实际为 %q", cfg.Auth.JWTIssuer)
+	}
+	if got := strings.Join(cfg.App.TrustedProxies, ","); got != "10.0.0.0/8,127.0.0.1" {
+		t.Errorf("app.trusted_proxies = %q", got)
+	}
+}
+
 func TestMySQLDSN(t *testing.T) {
 	cfg, err := Load(missingConfigPath(t))
 	if err != nil {
