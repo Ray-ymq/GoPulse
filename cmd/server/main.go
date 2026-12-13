@@ -24,6 +24,9 @@ import (
 	"gopulse/internal/infra/rabbitmq"
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
+	"gopulse/internal/modules/notification"
+	"gopulse/internal/outbox"
+	"gopulse/internal/relay"
 	"gopulse/internal/router"
 )
 
@@ -72,6 +75,10 @@ func run() error {
 	release := newReleaser(log, cfg.App.ShutdownTimeout)
 	defer release.closeAll()
 
+	// 后台任务在依赖释放之前停止：后注册的 defer 先执行，避免 worker 使用已关闭的连接。
+	background := newWorkers(log, cfg.App.ShutdownTimeout)
+	defer background.stop()
+
 	db, err := mysql.Open(initCtx, cfg.MySQL)
 	if err != nil {
 		return err
@@ -105,6 +112,31 @@ func run() error {
 		rabbitmq.NewProber(queue),
 	)
 
+	// worker 使用独立会话（禁用库自动恢复）；依赖探测连接 queue 只用于 Ready 判断。
+	workerSessions := rabbitmq.NewSessionFactory(cfg.RabbitMQ, "gopulse-worker")
+
+	// 启动时先有期限地同步声明拓扑，声明失败则启动失败，不进入监听。
+	declareCtx, cancelDeclare := context.WithTimeout(initCtx, cfg.Notification.Consumer.AMQPTimeout)
+	declareErr := notification.DeclareTopology(declareCtx, workerSessions)
+	cancelDeclare()
+	if declareErr != nil {
+		return fmt.Errorf("声明通知拓扑: %w", declareErr)
+	}
+
+	relayWorker := relay.New(relay.Options{
+		Store:     relay.NewMySQLStore(db),
+		Publisher: rabbitmq.NewPublisher(workerSessions, outbox.ExchangeName, queue),
+		Logger:    log,
+		Config:    cfg.Relay,
+	})
+	consumer := notification.NewConsumer(notification.ConsumerOptions{
+		Store:   notification.NewRepository(db),
+		Factory: workerSessions,
+		Prober:  queue,
+		Logger:  log,
+		Config:  cfg.Notification.Consumer,
+	})
+
 	engine, err := router.New(router.Deps{
 		Config:   cfg,
 		Logger:   log,
@@ -135,6 +167,12 @@ func run() error {
 	}
 	log.Info("HTTP 服务已启动", zap.String("addr", listener.Addr().String()))
 
+	// 拓扑声明成功后才启动 worker：relay 与消费者共用 worker ctx，退出时统一取消。
+	background.start(ctx,
+		namedWorker{name: "outbox-relay", run: relayWorker.Run},
+		namedWorker{name: "notification-consumer", run: consumer.Run},
+	)
+
 	serveErr := make(chan error, 1)
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -149,10 +187,11 @@ func run() error {
 		log.Info("收到退出信号，开始优雅退出")
 	}
 
-	// 退出预算由 HTTP 优雅退出与依赖清理共享：连接释放使用同一截止时间，
-	// 因此任一环节阻塞都不会把进程拖过 app.shutdown_timeout。
+	// 退出预算由 HTTP 优雅退出、后台任务停止与依赖清理共享：
+	// 三者使用同一截止时间，任一环节阻塞都不会把进程拖过 app.shutdown_timeout。
 	shutdownDeadline := time.Now().Add(cfg.App.ShutdownTimeout)
 	release.setDeadline(shutdownDeadline)
+	background.setDeadline(shutdownDeadline)
 
 	shutdownCtx, cancelShutdown := context.WithDeadline(context.Background(), shutdownDeadline)
 	defer cancelShutdown()
@@ -220,5 +259,90 @@ func (r *releaser) closeAll() {
 				zap.Error(err),
 			)
 		}
+	}
+}
+
+// namedWorker 是一个具名的后台任务，run 在 ctx 取消后返回。
+type namedWorker struct {
+	name string
+	run  func(ctx context.Context)
+}
+
+// workers 管理后台任务的生命周期，停止时与 HTTP 优雅退出共享同一截止时间。
+type workers struct {
+	log    *zap.Logger
+	budget time.Duration
+
+	mu       sync.Mutex
+	tasks    []namedWorker
+	wg       sync.WaitGroup
+	cancel   context.CancelFunc
+	deadline time.Time
+	started  bool
+	stopped  bool
+}
+
+func newWorkers(log *zap.Logger, budget time.Duration) *workers {
+	return &workers{log: log, budget: budget}
+}
+
+// start 启动全部后台任务。重复调用只启动一次。
+func (w *workers) start(parent context.Context, tasks ...namedWorker) {
+	w.mu.Lock()
+	if w.started {
+		w.mu.Unlock()
+		return
+	}
+	w.started = true
+	ctx, cancel := context.WithCancel(parent)
+	w.tasks, w.cancel = tasks, cancel
+	w.mu.Unlock()
+
+	for _, task := range tasks {
+		w.wg.Add(1)
+		go func() {
+			defer w.wg.Done()
+			task.run(ctx)
+		}()
+		w.log.Info("后台任务已启动", zap.String("worker", task.name))
+	}
+}
+
+// setDeadline 固定退出预算的终点，供后台任务停止与依赖清理共享。
+func (w *workers) setDeadline(deadline time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deadline = deadline
+}
+
+// stop 取消后台任务并等待其返回，重复调用只执行一次。
+// 未设置截止时间时按完整预算重新计算，保证启动中途失败也能正常退出。
+// 超过截止时间时记录错误并继续退出，不阻塞进程。
+func (w *workers) stop() {
+	w.mu.Lock()
+	if w.stopped || !w.started {
+		w.stopped = true
+		w.mu.Unlock()
+		return
+	}
+	w.stopped = true
+	cancel, tasks, deadline := w.cancel, w.tasks, w.deadline
+	w.mu.Unlock()
+
+	if deadline.IsZero() {
+		deadline = time.Now().Add(w.budget)
+	}
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		w.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		w.log.Info("后台任务已停止", zap.Int("count", len(tasks)))
+	case <-time.After(time.Until(deadline)):
+		w.log.Error("等待后台任务退出超时，继续退出", zap.Int("count", len(tasks)))
 	}
 }
