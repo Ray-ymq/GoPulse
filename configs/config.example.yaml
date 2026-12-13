@@ -58,3 +58,10 @@ auth:
     register_ip_limit: 5    # 每个 IP 在窗口内可通过的注册请求数
     login_ip_limit: 30      # 每个 IP 在窗口内可通过的登录请求数
     login_username_limit: 10 # 每个用户名在窗口内可通过的登录请求数
+
+post:
+  # 发帖请求体的字节上限（32 KiB），只用于 POST /api/v1/posts。
+  max_body_bytes: 32768
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100

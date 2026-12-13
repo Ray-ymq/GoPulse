@@ -36,6 +36,9 @@ func TestLoadDefaults(t *testing.T) {
 		{"redis.addr", cfg.Redis.Addr, "127.0.0.1:6379"},
 		{"rabbitmq.url", cfg.RabbitMQ.URL, "amqp://gopulse:gopulse123456@127.0.0.1:5672/gopulse"},
 		{"snowflake.node_id", cfg.Snowflake.NodeID, int64(1)},
+		{"post.max_body_bytes", cfg.Post.MaxBodyBytes, int64(32768)},
+		{"post.page.default_limit", cfg.Post.Page.DefaultLimit, 20},
+		{"post.page.max_limit", cfg.Post.Page.MaxLimit, 50},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -106,6 +109,13 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 		{"MQ 协议错误", func(c *Config) { c.RabbitMQ.URL = "http://127.0.0.1:5672" }, "rabbitmq.url"},
 		{"MQ 缺少主机", func(c *Config) { c.RabbitMQ.URL = "amqp:///gopulse" }, "rabbitmq.url"},
 		{"节点号越界", func(c *Config) { c.Snowflake.NodeID = 2048 }, "snowflake.node_id"},
+		{"发帖请求体上限非正", func(c *Config) { c.Post.MaxBodyBytes = 0 }, "post.max_body_bytes"},
+		{"默认分页条数非正", func(c *Config) { c.Post.Page.DefaultLimit = 0 }, "post.page.default_limit"},
+		{"分页上限小于默认值", func(c *Config) {
+			c.Post.Page.DefaultLimit = 20
+			c.Post.Page.MaxLimit = 19
+		}, "post.page.max_limit"},
+		{"分页上限超过硬上限", func(c *Config) { c.Post.Page.MaxLimit = MaxPostPageLimit + 1 }, "post.page.max_limit"},
 	}
 
 	base, err := Load(missingConfigPath(t))
@@ -190,6 +200,27 @@ func TestLoadAuthFromEnvOnly(t *testing.T) {
 	}
 	if got := strings.Join(cfg.App.TrustedProxies, ","); got != "10.0.0.1,192.168.0.0/16" {
 		t.Errorf("app.trusted_proxies = %q", got)
+	}
+}
+
+func TestLoadPostFromEnv(t *testing.T) {
+	t.Setenv("GOPULSE_POST_MAX_BODY_BYTES", "4096")
+	t.Setenv("GOPULSE_POST_PAGE_DEFAULT_LIMIT", "10")
+	t.Setenv("GOPULSE_POST_PAGE_MAX_LIMIT", "100")
+
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if cfg.Post.MaxBodyBytes != 4096 {
+		t.Errorf("post.max_body_bytes = %d, want 4096", cfg.Post.MaxBodyBytes)
+	}
+	if cfg.Post.Page.DefaultLimit != 10 || cfg.Post.Page.MaxLimit != 100 {
+		t.Errorf("分页配置未从环境变量读取: %+v", cfg.Post.Page)
+	}
+	// 迁移命令只做共享配置校验，必须接受合法的分页上限边界值。
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
 	}
 }
 

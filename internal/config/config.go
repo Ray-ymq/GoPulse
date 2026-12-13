@@ -31,6 +31,9 @@ const (
 
 	// MinJWTSecretBytes 是 JWT 签名密钥的最小字节数。
 	MinJWTSecretBytes = 32
+
+	// MaxPostPageLimit 是帖子列表单页条数的硬上限，避免一次扫描过多行。
+	MaxPostPageLimit = 100
 )
 
 // Config 是服务运行所需的全部配置。
@@ -43,6 +46,7 @@ type Config struct {
 	RabbitMQ  RabbitMQConfig  `mapstructure:"rabbitmq"`
 	Snowflake SnowflakeConfig `mapstructure:"snowflake"`
 	Auth      AuthConfig      `mapstructure:"auth"`
+	Post      PostConfig      `mapstructure:"post"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -76,6 +80,21 @@ type RateLimitConfig struct {
 	RegisterIPLimit    int           `mapstructure:"register_ip_limit"`
 	LoginIPLimit       int           `mapstructure:"login_ip_limit"`
 	LoginUsernameLimit int           `mapstructure:"login_username_limit"`
+}
+
+// PostConfig 是帖子接口的参数。
+type PostConfig struct {
+	// MaxBodyBytes 是发帖请求体的字节上限，只用于 POST /posts。
+	MaxBodyBytes int64          `mapstructure:"max_body_bytes"`
+	Page         PostPageConfig `mapstructure:"page"`
+}
+
+// PostPageConfig 是帖子列表的游标分页参数。
+type PostPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
 }
 
 // LogConfig 是日志输出参数。
@@ -264,6 +283,21 @@ func (c *Config) Validate() error {
 		add("snowflake.node_id 必须在 0-1023 之间，当前为 %d", c.Snowflake.NodeID)
 	}
 
+	// 帖子参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Post.MaxBodyBytes <= 0 {
+		add("post.max_body_bytes 必须为正整数，当前为 %d", c.Post.MaxBodyBytes)
+	}
+	if c.Post.Page.DefaultLimit < 1 {
+		add("post.page.default_limit 至少为 1，当前为 %d", c.Post.Page.DefaultLimit)
+	}
+	if c.Post.Page.MaxLimit < c.Post.Page.DefaultLimit {
+		add("post.page.max_limit 不能小于 post.page.default_limit（%d），当前为 %d",
+			c.Post.Page.DefaultLimit, c.Post.Page.MaxLimit)
+	}
+	if c.Post.Page.MaxLimit > MaxPostPageLimit {
+		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
+	}
+
 	for _, proxy := range c.App.TrustedProxies {
 		if err := validateTrustedProxy(proxy); err != nil {
 			add("app.trusted_proxies 第 %q 项不合法: %v", proxy, err)
@@ -384,4 +418,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.rate_limit.register_ip_limit", 5)
 	v.SetDefault("auth.rate_limit.login_ip_limit", 30)
 	v.SetDefault("auth.rate_limit.login_username_limit", 10)
+
+	v.SetDefault("post.max_body_bytes", 32768)
+	v.SetDefault("post.page.default_limit", 20)
+	v.SetDefault("post.page.max_limit", 50)
 }
