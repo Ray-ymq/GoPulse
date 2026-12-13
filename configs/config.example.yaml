@@ -65,3 +65,21 @@ post:
   page:
     default_limit: 20       # 省略 limit 时返回的条数，至少为 1
     max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100
+
+relay:
+  poll_interval: 1s         # 空闲轮询间隔，也是失败退避起点，至少 100ms
+  max_backoff: 30s          # 连续失败退避上限，不小于 poll_interval
+  batch_size: 100           # 单批事件数，1-1000
+  publish_timeout: 5s       # 单批 AMQP 会话从连接到关闭的总超时，必须大于 0
+  db_timeout: 5s            # 每次 outbox 查询或批量标记的超时，必须大于 0
+
+notification:
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+  consumer:
+    prefetch: 10            # 未确认消息上限，1-100
+    amqp_timeout: 5s        # 每次订阅建立、确认或关闭操作的超时，必须大于 0
+    db_timeout: 5s          # 每条通知写入的超时，必须大于 0
+    retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
+    max_retry_backoff: 30s  # 退避上限，不小于起点

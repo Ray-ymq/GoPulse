@@ -39,6 +39,18 @@ func TestLoadDefaults(t *testing.T) {
 		{"post.max_body_bytes", cfg.Post.MaxBodyBytes, int64(32768)},
 		{"post.page.default_limit", cfg.Post.Page.DefaultLimit, 20},
 		{"post.page.max_limit", cfg.Post.Page.MaxLimit, 50},
+		{"relay.poll_interval", cfg.Relay.PollInterval, time.Second},
+		{"relay.max_backoff", cfg.Relay.MaxBackoff, 30 * time.Second},
+		{"relay.batch_size", cfg.Relay.BatchSize, 100},
+		{"relay.publish_timeout", cfg.Relay.PublishTimeout, 5 * time.Second},
+		{"relay.db_timeout", cfg.Relay.DBTimeout, 5 * time.Second},
+		{"notification.page.default_limit", cfg.Notification.Page.DefaultLimit, 20},
+		{"notification.page.max_limit", cfg.Notification.Page.MaxLimit, 50},
+		{"notification.consumer.prefetch", cfg.Notification.Consumer.Prefetch, 10},
+		{"notification.consumer.amqp_timeout", cfg.Notification.Consumer.AMQPTimeout, 5 * time.Second},
+		{"notification.consumer.db_timeout", cfg.Notification.Consumer.DBTimeout, 5 * time.Second},
+		{"notification.consumer.retry_backoff", cfg.Notification.Consumer.RetryBackoff, time.Second},
+		{"notification.consumer.max_retry_backoff", cfg.Notification.Consumer.MaxRetryBackoff, 30 * time.Second},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -116,6 +128,36 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			c.Post.Page.MaxLimit = 19
 		}, "post.page.max_limit"},
 		{"分页上限超过硬上限", func(c *Config) { c.Post.Page.MaxLimit = MaxPostPageLimit + 1 }, "post.page.max_limit"},
+		{"轮询间隔过短", func(c *Config) { c.Relay.PollInterval = 50 * time.Millisecond }, "relay.poll_interval"},
+		{"退避上限小于轮询间隔", func(c *Config) {
+			c.Relay.PollInterval = time.Second
+			c.Relay.MaxBackoff = 500 * time.Millisecond
+		}, "relay.max_backoff"},
+		{"批量大小为零", func(c *Config) { c.Relay.BatchSize = 0 }, "relay.batch_size"},
+		{"批量大小超过上限", func(c *Config) { c.Relay.BatchSize = MaxRelayBatchSize + 1 }, "relay.batch_size"},
+		{"发布超时为零", func(c *Config) { c.Relay.PublishTimeout = 0 }, "relay.publish_timeout"},
+		{"relay 数据库超时为零", func(c *Config) { c.Relay.DBTimeout = 0 }, "relay.db_timeout"},
+		{"通知默认分页非正", func(c *Config) { c.Notification.Page.DefaultLimit = 0 }, "notification.page.default_limit"},
+		{"通知分页上限小于默认值", func(c *Config) {
+			c.Notification.Page.DefaultLimit = 20
+			c.Notification.Page.MaxLimit = 19
+		}, "notification.page.max_limit"},
+		{"通知分页上限超过硬上限", func(c *Config) {
+			c.Notification.Page.MaxLimit = MaxNotificationPageLimit + 1
+		}, "notification.page.max_limit"},
+		{"预取为零", func(c *Config) { c.Notification.Consumer.Prefetch = 0 }, "notification.consumer.prefetch"},
+		{"预取超过上限", func(c *Config) {
+			c.Notification.Consumer.Prefetch = MaxConsumerPrefetch + 1
+		}, "notification.consumer.prefetch"},
+		{"消费 AMQP 超时为零", func(c *Config) { c.Notification.Consumer.AMQPTimeout = 0 }, "notification.consumer.amqp_timeout"},
+		{"消费数据库超时为零", func(c *Config) { c.Notification.Consumer.DBTimeout = 0 }, "notification.consumer.db_timeout"},
+		{"消费退避过短", func(c *Config) {
+			c.Notification.Consumer.RetryBackoff = 10 * time.Millisecond
+		}, "notification.consumer.retry_backoff"},
+		{"消费退避上限小于起点", func(c *Config) {
+			c.Notification.Consumer.RetryBackoff = time.Second
+			c.Notification.Consumer.MaxRetryBackoff = 500 * time.Millisecond
+		}, "notification.consumer.max_retry_backoff"},
 	}
 
 	base, err := Load(missingConfigPath(t))
@@ -219,6 +261,45 @@ func TestLoadPostFromEnv(t *testing.T) {
 		t.Errorf("分页配置未从环境变量读取: %+v", cfg.Post.Page)
 	}
 	// 迁移命令只做共享配置校验，必须接受合法的分页上限边界值。
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
+	}
+}
+
+func TestLoadRelayAndNotificationFromEnv(t *testing.T) {
+	t.Setenv("GOPULSE_RELAY_POLL_INTERVAL", "200ms")
+	t.Setenv("GOPULSE_RELAY_MAX_BACKOFF", "5s")
+	t.Setenv("GOPULSE_RELAY_BATCH_SIZE", "7")
+	t.Setenv("GOPULSE_RELAY_PUBLISH_TIMEOUT", "3s")
+	t.Setenv("GOPULSE_RELAY_DB_TIMEOUT", "2s")
+	t.Setenv("GOPULSE_NOTIFICATION_PAGE_DEFAULT_LIMIT", "5")
+	t.Setenv("GOPULSE_NOTIFICATION_PAGE_MAX_LIMIT", "100")
+	t.Setenv("GOPULSE_NOTIFICATION_CONSUMER_PREFETCH", "3")
+	t.Setenv("GOPULSE_NOTIFICATION_CONSUMER_AMQP_TIMEOUT", "4s")
+	t.Setenv("GOPULSE_NOTIFICATION_CONSUMER_DB_TIMEOUT", "2s")
+	t.Setenv("GOPULSE_NOTIFICATION_CONSUMER_RETRY_BACKOFF", "150ms")
+	t.Setenv("GOPULSE_NOTIFICATION_CONSUMER_MAX_RETRY_BACKOFF", "9s")
+
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if cfg.Relay.PollInterval != 200*time.Millisecond || cfg.Relay.MaxBackoff != 5*time.Second ||
+		cfg.Relay.BatchSize != 7 || cfg.Relay.PublishTimeout != 3*time.Second ||
+		cfg.Relay.DBTimeout != 2*time.Second {
+		t.Errorf("relay 配置未从环境变量读取: %+v", cfg.Relay)
+	}
+	if cfg.Notification.Page.DefaultLimit != 5 || cfg.Notification.Page.MaxLimit != 100 {
+		t.Errorf("通知分页配置未从环境变量读取: %+v", cfg.Notification.Page)
+	}
+	if cfg.Notification.Consumer.Prefetch != 3 ||
+		cfg.Notification.Consumer.AMQPTimeout != 4*time.Second ||
+		cfg.Notification.Consumer.DBTimeout != 2*time.Second ||
+		cfg.Notification.Consumer.RetryBackoff != 150*time.Millisecond ||
+		cfg.Notification.Consumer.MaxRetryBackoff != 9*time.Second {
+		t.Errorf("消费者配置未从环境变量读取: %+v", cfg.Notification.Consumer)
+	}
+	// 迁移命令只做共享配置校验，必须接受合法的边界值。
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("合法配置不应报错: %v", err)
 	}

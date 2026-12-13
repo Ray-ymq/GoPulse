@@ -34,19 +34,29 @@ const (
 
 	// MaxPostPageLimit 是帖子列表单页条数的硬上限，避免一次扫描过多行。
 	MaxPostPageLimit = 100
+	// MaxNotificationPageLimit 是通知列表单页条数的硬上限。
+	MaxNotificationPageLimit = 100
+	// MaxRelayBatchSize 是 relay 单批事件数的硬上限。
+	MaxRelayBatchSize = 1000
+	// MaxConsumerPrefetch 是消费者未确认消息数的硬上限。
+	MaxConsumerPrefetch = 100
+	// MinPollInterval 是轮询与退避起点的下限，避免空转。
+	MinPollInterval = 100 * time.Millisecond
 )
 
 // Config 是服务运行所需的全部配置。
 type Config struct {
-	App       AppConfig       `mapstructure:"app"`
-	Log       LogConfig       `mapstructure:"log"`
-	Health    HealthConfig    `mapstructure:"health"`
-	MySQL     MySQLConfig     `mapstructure:"mysql"`
-	Redis     RedisConfig     `mapstructure:"redis"`
-	RabbitMQ  RabbitMQConfig  `mapstructure:"rabbitmq"`
-	Snowflake SnowflakeConfig `mapstructure:"snowflake"`
-	Auth      AuthConfig      `mapstructure:"auth"`
-	Post      PostConfig      `mapstructure:"post"`
+	App          AppConfig          `mapstructure:"app"`
+	Log          LogConfig          `mapstructure:"log"`
+	Health       HealthConfig       `mapstructure:"health"`
+	MySQL        MySQLConfig        `mapstructure:"mysql"`
+	Redis        RedisConfig        `mapstructure:"redis"`
+	RabbitMQ     RabbitMQConfig     `mapstructure:"rabbitmq"`
+	Snowflake    SnowflakeConfig    `mapstructure:"snowflake"`
+	Auth         AuthConfig         `mapstructure:"auth"`
+	Post         PostConfig         `mapstructure:"post"`
+	Relay        RelayConfig        `mapstructure:"relay"`
+	Notification NotificationConfig `mapstructure:"notification"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -95,6 +105,48 @@ type PostPageConfig struct {
 	DefaultLimit int `mapstructure:"default_limit"`
 	// MaxLimit 是客户端可请求的最大条数。
 	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// RelayConfig 是 outbox 投递器的参数。
+type RelayConfig struct {
+	// PollInterval 是空闲轮询间隔，也是失败退避的起点。
+	PollInterval time.Duration `mapstructure:"poll_interval"`
+	// MaxBackoff 是连续失败退避的上限。
+	MaxBackoff time.Duration `mapstructure:"max_backoff"`
+	// BatchSize 是单批取出的事件数。
+	BatchSize int `mapstructure:"batch_size"`
+	// PublishTimeout 限制单批 AMQP 会话从连接到关闭的总时长。
+	PublishTimeout time.Duration `mapstructure:"publish_timeout"`
+	// DBTimeout 是每次 outbox 查询或批量标记的超时。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+}
+
+// NotificationConfig 是通知模块的参数。
+type NotificationConfig struct {
+	Page     NotificationPageConfig     `mapstructure:"page"`
+	Consumer NotificationConsumerConfig `mapstructure:"consumer"`
+}
+
+// NotificationPageConfig 是通知列表的游标分页参数。
+type NotificationPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// NotificationConsumerConfig 是通知消费者的参数。
+type NotificationConsumerConfig struct {
+	// Prefetch 是未确认消息上限。
+	Prefetch int `mapstructure:"prefetch"`
+	// AMQPTimeout 限制每次订阅建立、确认与关闭操作。
+	AMQPTimeout time.Duration `mapstructure:"amqp_timeout"`
+	// DBTimeout 限制每条通知写入。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+	// RetryBackoff 是暂时错误退避的起点。
+	RetryBackoff time.Duration `mapstructure:"retry_backoff"`
+	// MaxRetryBackoff 是暂时错误退避的上限。
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
 }
 
 // LogConfig 是日志输出参数。
@@ -298,6 +350,46 @@ func (c *Config) Validate() error {
 		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
 	}
 
+	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Relay.PollInterval < MinPollInterval {
+		add("relay.poll_interval 至少为 %s，当前为 %s", MinPollInterval, c.Relay.PollInterval)
+	}
+	if c.Relay.MaxBackoff < c.Relay.PollInterval {
+		add("relay.max_backoff 不能小于 relay.poll_interval（%s），当前为 %s",
+			c.Relay.PollInterval, c.Relay.MaxBackoff)
+	}
+	if c.Relay.BatchSize < 1 || c.Relay.BatchSize > MaxRelayBatchSize {
+		add("relay.batch_size 必须在 1-%d 之间，当前为 %d", MaxRelayBatchSize, c.Relay.BatchSize)
+	}
+	validatePositive(add, "relay.publish_timeout", c.Relay.PublishTimeout)
+	validatePositive(add, "relay.db_timeout", c.Relay.DBTimeout)
+
+	if c.Notification.Page.DefaultLimit < 1 {
+		add("notification.page.default_limit 至少为 1，当前为 %d", c.Notification.Page.DefaultLimit)
+	}
+	if c.Notification.Page.MaxLimit < c.Notification.Page.DefaultLimit {
+		add("notification.page.max_limit 不能小于 notification.page.default_limit（%d），当前为 %d",
+			c.Notification.Page.DefaultLimit, c.Notification.Page.MaxLimit)
+	}
+	if c.Notification.Page.MaxLimit > MaxNotificationPageLimit {
+		add("notification.page.max_limit 不能超过 %d，当前为 %d",
+			MaxNotificationPageLimit, c.Notification.Page.MaxLimit)
+	}
+	if c.Notification.Consumer.Prefetch < 1 || c.Notification.Consumer.Prefetch > MaxConsumerPrefetch {
+		add("notification.consumer.prefetch 必须在 1-%d 之间，当前为 %d",
+			MaxConsumerPrefetch, c.Notification.Consumer.Prefetch)
+	}
+	validatePositive(add, "notification.consumer.amqp_timeout", c.Notification.Consumer.AMQPTimeout)
+	validatePositive(add, "notification.consumer.db_timeout", c.Notification.Consumer.DBTimeout)
+	if c.Notification.Consumer.RetryBackoff < MinPollInterval {
+		add("notification.consumer.retry_backoff 至少为 %s，当前为 %s",
+			MinPollInterval, c.Notification.Consumer.RetryBackoff)
+	}
+	if c.Notification.Consumer.MaxRetryBackoff < c.Notification.Consumer.RetryBackoff {
+		add("notification.consumer.max_retry_backoff 不能小于 notification.consumer.retry_backoff（%s），当前为 %s",
+			c.Notification.Consumer.RetryBackoff, c.Notification.Consumer.MaxRetryBackoff)
+	}
+
 	for _, proxy := range c.App.TrustedProxies {
 		if err := validateTrustedProxy(proxy); err != nil {
 			add("app.trusted_proxies 第 %q 项不合法: %v", proxy, err)
@@ -422,4 +514,18 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("post.max_body_bytes", 32768)
 	v.SetDefault("post.page.default_limit", 20)
 	v.SetDefault("post.page.max_limit", 50)
+
+	v.SetDefault("relay.poll_interval", time.Second)
+	v.SetDefault("relay.max_backoff", 30*time.Second)
+	v.SetDefault("relay.batch_size", 100)
+	v.SetDefault("relay.publish_timeout", 5*time.Second)
+	v.SetDefault("relay.db_timeout", 5*time.Second)
+
+	v.SetDefault("notification.page.default_limit", 20)
+	v.SetDefault("notification.page.max_limit", 50)
+	v.SetDefault("notification.consumer.prefetch", 10)
+	v.SetDefault("notification.consumer.amqp_timeout", 5*time.Second)
+	v.SetDefault("notification.consumer.db_timeout", 5*time.Second)
+	v.SetDefault("notification.consumer.retry_backoff", time.Second)
+	v.SetDefault("notification.consumer.max_retry_backoff", 30*time.Second)
 }
