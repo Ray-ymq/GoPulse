@@ -172,6 +172,37 @@ func TestDecodeFollowCreated(t *testing.T) {
 	}
 }
 
+func TestDecodePostCreated(t *testing.T) {
+	valid := json.RawMessage(`{"post_id":"10","actor_id":"1","published_at_ms":1797147882000}`)
+	payload, err := DecodePostCreated(valid)
+	if err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if payload.PostID != "10" || payload.ActorID != "1" || payload.PublishedAtMS != 1797147882000 {
+		t.Errorf("payload = %+v", payload)
+	}
+
+	invalid := []string{
+		`{}`,
+		`{"post_id":"10","actor_id":"1"}`,
+		`{"actor_id":"1","published_at_ms":1797147882000}`,
+		`{"post_id":"0","actor_id":"1","published_at_ms":1797147882000}`,
+		`{"post_id":"10","actor_id":"01","published_at_ms":1797147882000}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":0}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":-1}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":253402300800000}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":"1797147882000"}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":1797147882000,"extra":true}`,
+		`{"post_id":"10","actor_id":"1","published_at_ms":1797147882000}{}`,
+		`[]`,
+	}
+	for _, raw := range invalid {
+		if _, err := DecodePostCreated(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s 应被拒绝", raw)
+		}
+	}
+}
+
 func TestDecodeLikeCreated(t *testing.T) {
 	payload, err := DecodeLikeCreated(json.RawMessage(`{"post_id":"10","actor_id":"1","receiver_id":"2"}`))
 	if err != nil {
@@ -278,8 +309,8 @@ func TestTypeMandatory(t *testing.T) {
 	if !TypeCommentCreated.Mandatory() {
 		t.Error("comment_created 有消费队列，必须要求退回无路由消息")
 	}
-	if TypePostCreated.Mandatory() {
-		t.Error("post_created 当前没有队列绑定，不应要求退回")
+	if !TypePostCreated.Mandatory() {
+		t.Error("post_created 有 Feed 收件箱消费队列，必须要求退回无路由消息")
 	}
 	if Type("unknown").Mandatory() {
 		t.Error("未知类型默认不要求退回")

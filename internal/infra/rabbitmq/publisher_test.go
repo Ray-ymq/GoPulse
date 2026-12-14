@@ -193,7 +193,7 @@ func TestPublisherReturnsUnroutableMandatoryEvent(t *testing.T) {
 	}
 }
 
-func TestPublisherMarksUnboundPostCreated(t *testing.T) {
+func TestPublisherReturnsUnroutablePostCreated(t *testing.T) {
 	factory := openTestFactory(t, "gopulse-test-publisher")
 	exchange := testExchange(t)
 	session := withSession(t, factory)
@@ -209,13 +209,13 @@ func TestPublisherMarksUnboundPostCreated(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// post_created 当前没有队列绑定：broker 在 exchange 处丢弃并确认，应正常标记。
+	// post_created 有 Feed 消费队列，无绑定说明拓扑缺失：必须退回，不能标记已发送。
 	markable, err := publisher.Publish(ctx, []outbox.Envelope{env})
-	if err != nil {
-		t.Fatalf("无绑定的 post_created 不应报错: %v", err)
+	if err == nil {
+		t.Fatal("无路由的 post_created 应返回批次错误")
 	}
-	if len(markable) != 1 || markable[0] != 3001 {
-		t.Fatalf("可标记事件 = %v, want [3001]", markable)
+	if len(markable) != 0 {
+		t.Fatalf("被退回的事件不应可标记，实际为 %v", markable)
 	}
 }
 

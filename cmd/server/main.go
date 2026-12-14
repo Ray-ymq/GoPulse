@@ -24,6 +24,7 @@ import (
 	"gopulse/internal/infra/rabbitmq"
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
+	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/outbox"
 	"gopulse/internal/relay"
@@ -122,6 +123,12 @@ func run() error {
 	if declareErr != nil {
 		return fmt.Errorf("声明通知拓扑: %w", declareErr)
 	}
+	feedDeclareCtx, cancelFeedDeclare := context.WithTimeout(initCtx, cfg.Feed.Consumer.AMQPTimeout)
+	feedDeclareErr := feed.DeclareTopology(feedDeclareCtx, workerSessions)
+	cancelFeedDeclare()
+	if feedDeclareErr != nil {
+		return fmt.Errorf("声明 Feed 拓扑: %w", feedDeclareErr)
+	}
 
 	relayWorker := relay.New(relay.Options{
 		Store:     relay.NewMySQLStore(db),
@@ -135,6 +142,17 @@ func run() error {
 		Prober:  queue,
 		Logger:  log,
 		Config:  cfg.Notification.Consumer,
+	})
+	feedRepo := feed.NewRepository(db)
+	feedCache := feed.NewCache(cache, cfg.Feed.Rebuild.LockTTL)
+	feedCache.SetLogger(log)
+	feedConsumer := feed.NewConsumer(feed.ConsumerOptions{
+		Store:   feedRepo,
+		Cache:   feedCache,
+		Factory: workerSessions,
+		Prober:  queue,
+		Logger:  log,
+		Config:  cfg.Feed.Consumer,
 	})
 
 	engine, err := router.New(router.Deps{
@@ -171,6 +189,7 @@ func run() error {
 	background.start(ctx,
 		namedWorker{name: "outbox-relay", run: relayWorker.Run},
 		namedWorker{name: "notification-consumer", run: consumer.Run},
+		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
 	)
 
 	serveErr := make(chan error, 1)

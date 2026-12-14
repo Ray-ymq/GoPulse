@@ -143,6 +143,28 @@ func DecodeFollowCreated(payload json.RawMessage) (FollowCreated, error) {
 	return p, nil
 }
 
+// DecodePostCreated 解码并校验 post_created 的 payload。
+// 未知字段、缺失字段、非法 ID 与越界的 published_at_ms 都返回错误。
+func DecodePostCreated(payload json.RawMessage) (PostCreated, error) {
+	var p PostCreated
+	if err := decodePayload(payload, &p); err != nil {
+		return PostCreated{}, fmt.Errorf("解码 post_created payload: %w", err)
+	}
+	if _, err := ParseID(p.PostID); err != nil {
+		return PostCreated{}, fmt.Errorf("payload post_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.ActorID); err != nil {
+		return PostCreated{}, fmt.Errorf("payload actor_id 非法: %w", err)
+	}
+	if p.PublishedAtMS <= 0 || p.PublishedAtMS > maxCreatedAtMS {
+		return PostCreated{}, fmt.Errorf(
+			"payload published_at_ms 必须在 [1, %d] 范围内，当前为 %d",
+			maxCreatedAtMS, p.PublishedAtMS,
+		)
+	}
+	return p, nil
+}
+
 // DecodeLikeCreated 解码并校验 like_created 的 payload。
 // 未知字段、缺失字段与非正整数 ID 都返回错误。
 func DecodeLikeCreated(payload json.RawMessage) (LikeCreated, error) {
@@ -217,11 +239,10 @@ func ParseID(raw string) (int64, error) {
 
 // Mandatory 决定该类型事件发布时是否要求 broker 在无法路由时退回。
 //
-// follow_created、like_created 与 comment_created 都有消费队列，无路由说明拓扑缺失，
-// 必须退回并保持待发送；post_created 当前没有队列绑定，按设计在 exchange 处丢弃。
+// 四类业务事件都有消费队列，无路由说明拓扑缺失，必须退回并保持待发送。
 func (t Type) Mandatory() bool {
 	switch t {
-	case TypeFollowCreated, TypeLikeCreated, TypeCommentCreated:
+	case TypePostCreated, TypeFollowCreated, TypeLikeCreated, TypeCommentCreated:
 		return true
 	default:
 		return false
