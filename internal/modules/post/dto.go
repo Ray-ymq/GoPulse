@@ -159,8 +159,9 @@ type postAuthor struct {
 	AvatarURL string `json:"avatar_url"`
 }
 
-// postResponse 是帖子响应结构，不包含 status：只有可见帖子会被返回。
-type postResponse struct {
+// ItemResponse 是帖子响应结构，不包含 status：只有可见帖子会被返回。
+// 互动模块的“我赞过 / 我收藏”列表复用它，避免两处 JSON 结构漂移。
+type ItemResponse struct {
 	ID           string     `json:"id"`
 	Content      string     `json:"content"`
 	Author       postAuthor `json:"author"`
@@ -173,12 +174,13 @@ type postResponse struct {
 
 // pageResponse 是列表响应结构。items 为空时序列化为 []，next_cursor 末页为 null。
 type pageResponse struct {
-	Items      []postResponse `json:"items"`
+	Items      []ItemResponse `json:"items"`
 	NextCursor *string        `json:"next_cursor"`
 }
 
-func newPostResponse(item Item) postResponse {
-	return postResponse{
+// NewItemResponse 由帖子与作者构造响应结构，供本包与互动模块共用。
+func NewItemResponse(item Item) ItemResponse {
+	return ItemResponse{
 		ID:      formatID(item.Post.ID),
 		Content: item.Post.Content,
 		Author: postAuthor{
@@ -196,9 +198,9 @@ func newPostResponse(item Item) postResponse {
 }
 
 func newPageResponse(page Page) pageResponse {
-	items := make([]postResponse, 0, len(page.Items))
+	items := make([]ItemResponse, 0, len(page.Items))
 	for _, item := range page.Items {
-		items = append(items, newPostResponse(item))
+		items = append(items, NewItemResponse(item))
 	}
 
 	var next *string

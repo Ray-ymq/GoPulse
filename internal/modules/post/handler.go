@@ -46,7 +46,7 @@ func (h *Handler) Create(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	response.OK(c, newPostResponse(*item))
+	response.OK(c, NewItemResponse(*item))
 }
 
 // Get 处理 GET /api/v1/posts/:postId。
@@ -62,7 +62,7 @@ func (h *Handler) Get(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	response.OK(c, newPostResponse(*item))
+	response.OK(c, NewItemResponse(*item))
 }
 
 // List 处理 GET /api/v1/posts。
