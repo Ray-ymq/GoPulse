@@ -253,6 +253,10 @@ func (c *Consumer) handle(ctx context.Context, delivery amqp.Delivery) outcome {
 	switch env.Type {
 	case outbox.TypeFollowCreated:
 		return c.handleFollowCreated(ctx, delivery, env)
+	case outbox.TypeLikeCreated:
+		return c.handleLikeCreated(ctx, delivery, env)
+	case outbox.TypeCommentCreated:
+		return c.handleCommentCreated(ctx, delivery, env)
 	default:
 		c.log.Error("未知事件类型，转入死信队列",
 			zap.String("message_id", delivery.MessageId),
@@ -272,16 +276,12 @@ func (c *Consumer) handleFollowCreated(ctx context.Context, delivery amqp.Delive
 		)
 		return outcomeReject
 	}
-	actorID, err := outbox.ParseID(payload.ActorID)
-	if err != nil {
-		c.log.Error("follow_created actor_id 非法，转入死信队列",
-			zap.String("message_id", delivery.MessageId), zap.Error(err))
+	actorID, ok := c.parsePayloadID(delivery, env.Type, "actor_id", payload.ActorID)
+	if !ok {
 		return outcomeReject
 	}
-	receiverID, err := outbox.ParseID(payload.ReceiverID)
-	if err != nil {
-		c.log.Error("follow_created receiver_id 非法，转入死信队列",
-			zap.String("message_id", delivery.MessageId), zap.Error(err))
+	receiverID, ok := c.parsePayloadID(delivery, env.Type, "receiver_id", payload.ReceiverID)
+	if !ok {
 		return outcomeReject
 	}
 	// 关注自己不需要通知；正常链路不会产生该事件，这里只做兜底。
@@ -289,24 +289,137 @@ func (c *Consumer) handleFollowCreated(ctx context.Context, delivery amqp.Delive
 		return outcomeAck
 	}
 
-	id, err := env.EventID()
-	if err != nil {
-		c.log.Error("通知事件 ID 非法，转入死信队列",
-			zap.String("message_id", delivery.MessageId), zap.Error(err))
+	id, ok := c.eventID(delivery, env)
+	if !ok {
 		return outcomeReject
 	}
-
-	n := &Notification{
+	return c.insert(ctx, delivery, &Notification{
 		ID:         id,
 		ReceiverID: receiverID,
 		ActorID:    actorID,
 		Type:       TypeFollow,
 		CreatedAt:  env.CreatedAt(),
+	})
+}
+
+// handleLikeCreated 把 like_created 映射为一条点赞通知，关联帖子。
+func (c *Consumer) handleLikeCreated(ctx context.Context, delivery amqp.Delivery, env outbox.Envelope) outcome {
+	payload, err := outbox.DecodeLikeCreated(env.Payload)
+	if err != nil {
+		c.log.Error("like_created payload 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId),
+			zap.Error(err),
+		)
+		return outcomeReject
+	}
+	postID, ok := c.parsePayloadID(delivery, env.Type, "post_id", payload.PostID)
+	if !ok {
+		return outcomeReject
+	}
+	actorID, ok := c.parsePayloadID(delivery, env.Type, "actor_id", payload.ActorID)
+	if !ok {
+		return outcomeReject
+	}
+	receiverID, ok := c.parsePayloadID(delivery, env.Type, "receiver_id", payload.ReceiverID)
+	if !ok {
+		return outcomeReject
+	}
+	// 点赞自己的帖子不需要通知；正常链路不会产生该事件，这里只做兜底。
+	if actorID == receiverID {
+		return outcomeAck
 	}
 
+	id, ok := c.eventID(delivery, env)
+	if !ok {
+		return outcomeReject
+	}
+	return c.insert(ctx, delivery, &Notification{
+		ID:         id,
+		ReceiverID: receiverID,
+		ActorID:    actorID,
+		Type:       TypeLike,
+		PostID:     postID,
+		CreatedAt:  env.CreatedAt(),
+	})
+}
+
+// handleCommentCreated 把 comment_created 映射为一条评论通知，关联帖子与评论。
+func (c *Consumer) handleCommentCreated(ctx context.Context, delivery amqp.Delivery, env outbox.Envelope) outcome {
+	payload, err := outbox.DecodeCommentCreated(env.Payload)
+	if err != nil {
+		c.log.Error("comment_created payload 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId),
+			zap.Error(err),
+		)
+		return outcomeReject
+	}
+	postID, ok := c.parsePayloadID(delivery, env.Type, "post_id", payload.PostID)
+	if !ok {
+		return outcomeReject
+	}
+	commentID, ok := c.parsePayloadID(delivery, env.Type, "comment_id", payload.CommentID)
+	if !ok {
+		return outcomeReject
+	}
+	actorID, ok := c.parsePayloadID(delivery, env.Type, "actor_id", payload.ActorID)
+	if !ok {
+		return outcomeReject
+	}
+	receiverID, ok := c.parsePayloadID(delivery, env.Type, "receiver_id", payload.ReceiverID)
+	if !ok {
+		return outcomeReject
+	}
+	// 评论自己的帖子不需要通知；正常链路不会产生该事件，这里只做兜底。
+	if actorID == receiverID {
+		return outcomeAck
+	}
+
+	id, ok := c.eventID(delivery, env)
+	if !ok {
+		return outcomeReject
+	}
+	return c.insert(ctx, delivery, &Notification{
+		ID:         id,
+		ReceiverID: receiverID,
+		ActorID:    actorID,
+		Type:       TypeComment,
+		PostID:     postID,
+		CommentID:  commentID,
+		CreatedAt:  env.CreatedAt(),
+	})
+}
+
+// parsePayloadID 解析 payload 中的业务 ID，非法时记录日志并返回 false。
+func (c *Consumer) parsePayloadID(delivery amqp.Delivery, typ outbox.Type, field, raw string) (int64, bool) {
+	id, err := outbox.ParseID(raw)
+	if err != nil {
+		c.log.Error("事件 payload ID 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId),
+			zap.String("type", string(typ)),
+			zap.String("field", field),
+			zap.Error(err),
+		)
+		return 0, false
+	}
+	return id, true
+}
+
+// eventID 取事件 ID 作为通知主键，非法时记录日志并返回 false。
+func (c *Consumer) eventID(delivery amqp.Delivery, env outbox.Envelope) (int64, bool) {
+	id, err := env.EventID()
+	if err != nil {
+		c.log.Error("通知事件 ID 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId), zap.Error(err))
+		return 0, false
+	}
+	return id, true
+}
+
+// insert 在独立的数据库期限内幂等写入一条通知，返回本次消息的处理结论。
+func (c *Consumer) insert(ctx context.Context, delivery amqp.Delivery, n *Notification) outcome {
 	// 每条通知写入使用独立的数据库期限；超时只结束本次调用，不影响订阅。
 	dbCtx, cancel := context.WithTimeout(ctx, c.cfg.DBTimeout)
-	err = c.store.Insert(dbCtx, n)
+	err := c.store.Insert(dbCtx, n)
 	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -315,7 +428,7 @@ func (c *Consumer) handleFollowCreated(ctx context.Context, delivery amqp.Delive
 		}
 		c.log.Error("写入通知失败，稍后重试",
 			zap.String("message_id", delivery.MessageId),
-			zap.Int64("notification_id", id),
+			zap.Int64("notification_id", n.ID),
 			zap.Error(err),
 		)
 		return outcomeRetry

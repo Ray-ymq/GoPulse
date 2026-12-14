@@ -131,7 +131,7 @@ func TestHandleRejectsPermanentErrors(t *testing.T) {
 		{"非 JSON", amqp.Delivery{MessageId: "1", Body: []byte("not-json")}},
 		{"信封缺少 id", amqp.Delivery{MessageId: "1", Body: []byte(`{"type":"follow_created","created_at_ms":1,"payload":{}}`)}},
 		{"事件时间超出数据库范围", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"follow_created","created_at_ms":253402300800000,"payload":{"actor_id":"1","receiver_id":"2"}}`)}},
-		{"未知事件类型", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"like_created","created_at_ms":1,"payload":{}}`)}},
+		{"未知事件类型", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"post_created","created_at_ms":1,"payload":{}}`)}},
 		{"payload 字段缺失", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"follow_created","created_at_ms":1,"payload":{"actor_id":"1"}}`)}},
 		{"payload ID 非法", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"follow_created","created_at_ms":1,"payload":{"actor_id":"0","receiver_id":"2"}}`)}},
 		{"payload 不是对象", amqp.Delivery{MessageId: "1", Body: []byte(`{"id":"1","type":"follow_created","created_at_ms":1,"payload":[]}`)}},
@@ -162,6 +162,153 @@ func TestHandleRetriesOnStoreError(t *testing.T) {
 	c := newTestConsumer(store)
 
 	if got := c.handle(context.Background(), followDelivery(t, 9004, 1, 2)); got != outcomeRetry {
+		t.Fatalf("处理结论 = %v, want retry", got)
+	}
+}
+
+// likeDelivery 构造一条合法的 like_created 消息。
+func likeDelivery(t *testing.T, id, postID, actorID, receiverID int64) amqp.Delivery {
+	t.Helper()
+
+	payload, err := json.Marshal(outbox.NewLikeCreated(postID, actorID, receiverID))
+	if err != nil {
+		t.Fatalf("序列化 payload 失败: %v", err)
+	}
+	env, err := outbox.NewEnvelope(id, outbox.TypeLikeCreated, 1797147882000, payload)
+	if err != nil {
+		t.Fatalf("构造信封失败: %v", err)
+	}
+	body, err := env.Marshal()
+	if err != nil {
+		t.Fatalf("序列化信封失败: %v", err)
+	}
+	return amqp.Delivery{MessageId: env.ID, Body: body}
+}
+
+// commentDelivery 构造一条合法的 comment_created 消息。
+func commentDelivery(t *testing.T, id, postID, commentID, actorID, receiverID int64) amqp.Delivery {
+	t.Helper()
+
+	payload, err := json.Marshal(outbox.NewCommentCreated(postID, commentID, actorID, receiverID))
+	if err != nil {
+		t.Fatalf("序列化 payload 失败: %v", err)
+	}
+	env, err := outbox.NewEnvelope(id, outbox.TypeCommentCreated, 1797147882000, payload)
+	if err != nil {
+		t.Fatalf("构造信封失败: %v", err)
+	}
+	body, err := env.Marshal()
+	if err != nil {
+		t.Fatalf("序列化信封失败: %v", err)
+	}
+	return amqp.Delivery{MessageId: env.ID, Body: body}
+}
+
+func TestHandleLikeCreatedMapsNotification(t *testing.T) {
+	store := &fakeInserter{}
+	c := newTestConsumer(store)
+
+	if got := c.handle(context.Background(), likeDelivery(t, 9101, 500, 11, 22)); got != outcomeAck {
+		t.Fatalf("处理结论 = %v, want ack", got)
+	}
+
+	inserted := store.inserted()
+	if len(inserted) != 1 {
+		t.Fatalf("写入条数 = %d, want 1", len(inserted))
+	}
+	n := inserted[0]
+	if n.ID != 9101 || n.ActorID != 11 || n.ReceiverID != 22 {
+		t.Errorf("通知字段不符: %+v", n)
+	}
+	if n.Type != TypeLike || n.PostID != 500 || n.CommentID != 0 || n.IsRead {
+		t.Errorf("点赞通知应写 post_id 且 comment_id 为 0: %+v", n)
+	}
+	if n.CreatedAt.UnixMilli() != 1797147882000 || n.CreatedAt.Location() != time.UTC {
+		t.Errorf("created_at = %v", n.CreatedAt)
+	}
+}
+
+func TestHandleCommentCreatedMapsNotification(t *testing.T) {
+	store := &fakeInserter{}
+	c := newTestConsumer(store)
+
+	if got := c.handle(context.Background(), commentDelivery(t, 9102, 500, 600, 11, 22)); got != outcomeAck {
+		t.Fatalf("处理结论 = %v, want ack", got)
+	}
+
+	inserted := store.inserted()
+	if len(inserted) != 1 {
+		t.Fatalf("写入条数 = %d, want 1", len(inserted))
+	}
+	n := inserted[0]
+	if n.ID != 9102 || n.ActorID != 11 || n.ReceiverID != 22 {
+		t.Errorf("通知字段不符: %+v", n)
+	}
+	if n.Type != TypeComment || n.PostID != 500 || n.CommentID != 600 || n.IsRead {
+		t.Errorf("评论通知应写 post_id 与 comment_id: %+v", n)
+	}
+}
+
+func TestHandleSkipsSelfInteraction(t *testing.T) {
+	cases := []struct {
+		name     string
+		delivery amqp.Delivery
+	}{
+		{"点赞自己的帖子", likeDelivery(t, 9103, 500, 33, 33)},
+		{"评论自己的帖子", commentDelivery(t, 9104, 500, 600, 33, 33)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeInserter{}
+			c := newTestConsumer(store)
+			if got := c.handle(context.Background(), tc.delivery); got != outcomeAck {
+				t.Fatalf("处理结论 = %v, want ack", got)
+			}
+			if len(store.inserted()) != 0 {
+				t.Error("与自己互动不应写入通知")
+			}
+		})
+	}
+}
+
+func TestHandleRejectsInvalidInteractionPayload(t *testing.T) {
+	cases := []struct {
+		name     string
+		delivery amqp.Delivery
+	}{
+		{"点赞 payload 字段缺失", amqp.Delivery{MessageId: "1", Body: []byte(
+			`{"id":"1","type":"like_created","created_at_ms":1,"payload":{"post_id":"5","actor_id":"1"}}`)}},
+		{"点赞 post_id 非法", amqp.Delivery{MessageId: "1", Body: []byte(
+			`{"id":"1","type":"like_created","created_at_ms":1,"payload":{"post_id":"0","actor_id":"1","receiver_id":"2"}}`)}},
+		{"评论 payload 字段缺失", amqp.Delivery{MessageId: "1", Body: []byte(
+			`{"id":"1","type":"comment_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"6","actor_id":"1"}}`)}},
+		{"评论 comment_id 非法", amqp.Delivery{MessageId: "1", Body: []byte(
+			`{"id":"1","type":"comment_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"06","actor_id":"1","receiver_id":"2"}}`)}},
+		{"点赞 payload 含未定义字段", amqp.Delivery{MessageId: "1", Body: []byte(
+			`{"id":"1","type":"like_created","created_at_ms":1,"payload":{"post_id":"5","actor_id":"1","receiver_id":"2","extra":1}}`)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeInserter{}
+			c := newTestConsumer(store)
+			if got := c.handle(context.Background(), tc.delivery); got != outcomeReject {
+				t.Fatalf("处理结论 = %v, want reject", got)
+			}
+			if len(store.inserted()) != 0 {
+				t.Error("非法 payload 不应写入通知")
+			}
+		})
+	}
+}
+
+func TestHandleRetriesInteractionOnStoreError(t *testing.T) {
+	store := &fakeInserter{err: errors.New("MySQL 不可用")}
+	c := newTestConsumer(store)
+
+	if got := c.handle(context.Background(), likeDelivery(t, 9105, 500, 11, 22)); got != outcomeRetry {
+		t.Fatalf("处理结论 = %v, want retry", got)
+	}
+	if got := c.handle(context.Background(), commentDelivery(t, 9106, 500, 600, 11, 22)); got != outcomeRetry {
 		t.Fatalf("处理结论 = %v, want retry", got)
 	}
 }

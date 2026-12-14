@@ -195,6 +195,88 @@ func TestConsumerProcessesFollowCreated(t *testing.T) {
 	}
 }
 
+func TestConsumerProcessesInteractionEvents(t *testing.T) {
+	db := openTestDB(t)
+	factory := openTestFactory(t)
+	top := prepareTopology(t, factory)
+
+	receiverID := newTestUser(t, db)
+	actorID := newTestUser(t, db)
+	likeID := testNode(t).Generate().Int64()
+	commentID := testNode(t).Generate().Int64()
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM notifications WHERE id IN (?, ?)", likeID, commentID)
+	})
+
+	runConsumer(t, NewRepository(db), factory, top)
+
+	// 两类事件都通过 exchange 的 routing key 投递，验证新增的两条队列绑定生效。
+	const postID int64 = 424242
+	const commentRef int64 = 424243
+	likePayload, err := json.Marshal(outbox.NewLikeCreated(postID, actorID, receiverID))
+	if err != nil {
+		t.Fatalf("序列化 like payload 失败: %v", err)
+	}
+	commentPayload, err := json.Marshal(outbox.NewCommentCreated(postID, commentRef, actorID, receiverID))
+	if err != nil {
+		t.Fatalf("序列化 comment payload 失败: %v", err)
+	}
+	likeEnv, err := outbox.NewEnvelope(likeID, outbox.TypeLikeCreated, 1797147882000, likePayload)
+	if err != nil {
+		t.Fatalf("构造点赞信封失败: %v", err)
+	}
+	commentEnv, err := outbox.NewEnvelope(commentID, outbox.TypeCommentCreated, 1797147882000, commentPayload)
+	if err != nil {
+		t.Fatalf("构造评论信封失败: %v", err)
+	}
+
+	publisher := rabbitmq.NewPublisher(factory, top.exchange, alwaysReady{})
+	publishCtx, cancelPublish := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelPublish()
+	if _, err := publisher.Publish(publishCtx, []outbox.Envelope{likeEnv, commentEnv}); err != nil {
+		t.Fatalf("发布事件失败: %v", err)
+	}
+
+	// 在期限内轮询，等待两条通知入库。
+	waitNotification := func(id int64) Notification {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var n Notification
+			err := db.QueryRow(`
+				SELECT id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at
+				FROM notifications WHERE id = ?`, id,
+			).Scan(&n.ID, &n.ReceiverID, &n.ActorID, &n.Type, &n.PostID, &n.CommentID, &n.IsRead, &n.CreatedAt)
+			if err == nil {
+				return n
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("查询通知失败: %v", err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("5 秒内未生成通知 %d", id)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	like := waitNotification(likeID)
+	if like.Type != TypeLike || like.PostID != postID || like.CommentID != 0 {
+		t.Errorf("点赞通知字段不符: %+v", like)
+	}
+	if like.ReceiverID != receiverID || like.ActorID != actorID || like.IsRead {
+		t.Errorf("点赞通知接收者/触发者不符: %+v", like)
+	}
+
+	comment := waitNotification(commentID)
+	if comment.Type != TypeComment || comment.PostID != postID || comment.CommentID != commentRef {
+		t.Errorf("评论通知字段不符: %+v", comment)
+	}
+	if comment.ReceiverID != receiverID || comment.ActorID != actorID || comment.IsRead {
+		t.Errorf("评论通知接收者/触发者不符: %+v", comment)
+	}
+}
+
 func TestConsumerRejectsInvalidMessageToDLQ(t *testing.T) {
 	factory := openTestFactory(t)
 	cases := []struct {

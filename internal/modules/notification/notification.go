@@ -1,6 +1,6 @@
 // Package notification 实现通知的异步入库与查询接口。
 //
-// follow_created 事件由消费者按事件 ID 幂等写入 notifications；
+// follow_created、like_created 与 comment_created 事件由消费者按事件 ID 幂等写入 notifications；
 // HTTP 接口只读取当前用户的通知，已读状态只由接口修改。
 package notification
 
@@ -14,11 +14,11 @@ import (
 type Type uint8
 
 const (
-	// TypeLike 表示点赞通知，本次不产生该类型。
+	// TypeLike 表示点赞通知，由 like_created 事件产生。
 	TypeLike Type = 1
-	// TypeComment 表示评论通知，本次不产生该类型。
+	// TypeComment 表示评论通知，由 comment_created 事件产生。
 	TypeComment Type = 2
-	// TypeFollow 表示关注通知。
+	// TypeFollow 表示关注通知，由 follow_created 事件产生。
 	TypeFollow Type = 3
 )
 
