@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# 端到端验收：通知链路的两个韧性场景。
+# 端到端验收：通知链路的三个韧性场景。
 #   1. 运行中删除 follow_created 绑定 → 消息被退回，事件保持 status = 0；恢复绑定后补投。
 #   2. 停止 RabbitMQ 后关注 → 事件保持待发送；恢复后自动投递，无需重启服务。
+#   3. 运行中删除 like_created 绑定后点赞 → 同样被退回并保持待发送；恢复绑定后补投。
 # 前置：中间件与后端已启动，数据库已执行迁移；会短暂停止 gopulse-rabbitmq 容器。
 # 用法：./scripts/e2e_resilience.sh
 set -euo pipefail
@@ -73,4 +74,28 @@ for i in $(seq 1 20); do
   if [ "$n" = "2" ]; then echo "通知已入库，恢复后 ${i}s"; break; fi
 done
 echo "bob unread (期望 2): $(curl -s "$API/notifications/unread-count" -H "Authorization: Bearer $TB" | jqget '["data"]["unread_count"]')"
+
+echo '=== 场景 3：运行中删除 like_created 绑定后点赞 ==='
+read -r DID TD <<<"$(newuser dave)"
+POST_ID=$(curl -s -X POST "$API/posts" -H "Authorization: Bearer $TB" \
+  -H 'Content-Type: application/json' -d '{"content":"韧性测试帖子"}' | jqget '["data"]["id"]')
+echo "post=$POST_ID"
+code=$(curl -s -o /dev/null -w '%{http_code}' -u $CRED -X DELETE "$BIND/like_created")
+echo "delete binding -> HTTP $code"
+curl -s -X PUT "$API/posts/$POST_ID/like" -H "Authorization: Bearer $TD" >/dev/null
+sleep 4
+echo "outbox status (期望 0): $(outbox_status "$DID")"
+echo "bob unread (期望 2): $(curl -s "$API/notifications/unread-count" -H "Authorization: Bearer $TB" | jqget '["data"]["unread_count"]')"
+
+echo '=== 恢复 like_created 绑定 ==='
+code=$(curl -s -o /dev/null -w '%{http_code}' -u $CRED -X POST "$BIND" \
+  -H 'Content-Type: application/json' -d '{"routing_key":"like_created","arguments":{}}')
+echo "restore binding -> HTTP $code"
+for i in $(seq 1 40); do
+  sleep 1
+  if [ "$(outbox_status "$DID")" = "1" ]; then echo "outbox 标记已发送，用时 ${i}s"; break; fi
+done
+sleep 3
+echo "outbox status (期望 1): $(outbox_status "$DID")"
+echo "bob unread (期望 3): $(curl -s "$API/notifications/unread-count" -H "Authorization: Bearer $TB" | jqget '["data"]["unread_count"]')"
 curl -s "$API/notifications?limit=5" -H "Authorization: Bearer $TB" | python3 -m json.tool
