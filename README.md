@@ -26,7 +26,7 @@ GoPulse/
 │   ├── response/        # 统一响应与错误码
 │   ├── outbox/          # 事务内事件写入与消息信封（post_created、like_created、comment_created、follow_created）
 │   ├── relay/           # outbox relay：轮询待发事件并投递到 RabbitMQ
-│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；interaction：互动；notification：通知；feed：关注 Feed）
+│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；interaction：互动；hot：热榜；notification：通知；feed：关注 Feed）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -104,6 +104,18 @@ make web-dev
 | `interaction.max_body_bytes` | `16384` | 发表评论请求体上限（16 KiB），只用于 `POST /posts/{postId}/comments` |
 | `interaction.page.default_limit` | `20` | 评论列表、我赞过与我收藏省略 `limit` 时的条数，至少为 `1` |
 | `interaction.page.max_limit` | `50` | 互动列表单页条数上限，不小于默认值且不超过 `100` |
+| `hot.page.default_limit` | `20` | 热榜省略 `limit` 时的条数，至少为 `1` |
+| `hot.page.max_limit` | `50` | 热榜单页条数上限，不小于默认值且不超过 `100` |
+| `hot.read.timeout` | `10s` | 热榜读取总期限，覆盖缓存读取、构建、补全与回源；必须大于 `hot.materialize.timeout` |
+| `hot.materialize.interval` | `5m` | 热榜定时物化刷新周期，至少 `1s` 且小于 `hot.rank_ttl` |
+| `hot.materialize.timeout` | `5s` | 一次热榜构建（快照查询、临时写入、发布）的超时，必须大于 `0` |
+| `hot.materialize.lock_ttl` | `10s` | 热榜构建锁 TTL，不能小于 `hot.materialize.timeout` |
+| `hot.rank_ttl` | `30m` | 热榜榜单与就绪标记发布后的 TTL，必须大于 `hot.materialize.interval` |
+| `hot.score.like_weight` | `1` | 点赞权重，`[0, 1e6]` 内的有限数 |
+| `hot.score.comment_weight` | `3` | 评论权重，`[0, 1e6]` 内的有限数 |
+| `hot.score.collect_weight` | `2` | 收藏权重，`[0, 1e6]` 内的有限数，三个权重至少一个大于 `0` |
+| `hot.score.smoothing_hours` | `2` | 帖龄平滑项（小时），`[1e-6, 1e6]` 内的有限数 |
+| `hot.score.exponent` | `1.2` | 帖龄指数，`(0, 10]` 内的有限数 |
 | `relay.poll_interval` | `1s` | relay 空闲轮询间隔，也是失败退避起点，至少 `100ms` |
 | `relay.max_backoff` | `30s` | relay 连续失败的退避上限，不小于 `poll_interval` |
 | `relay.batch_size` | `100` | 单批事件数，1～1000 |
@@ -172,6 +184,7 @@ export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 | `POST` | `/api/v1/notifications/{notificationId}/read` | JWT + session + 账号状态 | 单条标记已读，幂等 |
 | `POST` | `/api/v1/notifications/read-all` | JWT + session + 账号状态 | 全部标记已读，幂等 |
 | `GET` | `/api/v1/feed` | JWT + session + 账号状态 | 当前用户的关注 Feed，双键游标分页 |
+| `GET` | `/api/v1/hot` | 无 | 全站热榜 Top `limit`，按热度倒序 |
 
 ```bash
 # 注册
@@ -315,7 +328,7 @@ curl -s -X POST http://localhost:8080/api/v1/notifications/read-all -H "Authoriz
 - 通知列表与帖子列表一致：按 ID 倒序、`id < cursor` 游标分页、默认 20 条上限 50、末页 `next_cursor` 为 `null`、空列表返回 `[]`。
 - 通知由异步链路投递，互动或关注成功后通常一秒内可见，但不与写请求同时完成；集成测试与验收脚本需要轮询等待。
 - 三类事件都会产生通知：`type = 1` 点赞、`type = 2` 评论、`type = 3` 关注；点赞与评论自己的帖子不产生通知。
-- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_interaction.sh`（点赞、收藏、评论与两类通知）、`scripts/e2e_feed.sh`（Feed 扇出、懒重建、双键分页、关注失效与 post_created 绑定）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
+- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_interaction.sh`（点赞、收藏、评论与两类通知）、`scripts/e2e_feed.sh`（Feed 扇出、懒重建、双键分页、关注失效与 post_created 绑定）、`scripts/e2e_hot.sh`（热榜定时物化、读 miss 回源、空榜单与锁竞争）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
 
 ### 发布与回滚顺序
 
@@ -366,6 +379,41 @@ curl -s "http://localhost:8080/api/v1/feed?limit=2&cursor=$NEXT_CURSOR" -H "Auth
 - 每个收件箱最多 500 条候选；过滤后可见数量可能少于 500，`next_cursor = null` 表示本候选窗口耗尽。翻页不是快照，关注变化、缓存过期或重建可能改变后续候选；客户端需要一致的一轮浏览时应从第一页重新读取。
 - 历史 `post_created` 事件不补投（旧 relay 已在无绑定时丢弃），首次读取、TTL 到期、Redis 重启或关注变化后的读取会通过 MySQL 懒重建补齐最近 500 条候选。
 - 旧版本回滚时 relay 会把 `post_created` 当作可丢弃；Feed 可重建，但期间的新帖事件不再有可靠路由保证，必须保留 `gopulse.feed` 队列与绑定，或将消费者一并回滚到兼容版本。
+
+## 热榜
+
+热榜是公开接口，返回后台按互动计数与帖龄计算出的最近 24 小时 Top100 快照；
+定时 worker 默认每 5 分钟从 MySQL 物化一次，读取未命中时回源重建。
+
+```text
+MySQL posts/users
+      │ 定时 worker（默认每 5 分钟）+ 读取 miss 回源
+      │ 获取 hot:post:rank:lock → 计算最近 24h Top100
+      │ 写 hot:post:rank:tmp:{token} → 校验 token 原子替换
+      ▼
+hot:post:rank ZSet（Top100，score = 热度） + hot:post:rank:ready
+
+GET /api/v1/hot ──> ready 存在？ ──否──> 尝试构建锁
+                      │                     ├─ 取得：回源 MySQL 构建并发布，使用本次快照
+                      │                     ├─ 对方构建中：直接 MySQL 查询当前 Top limit
+                      │                     └─ 构建失败/锁失效：按剩余预算直接 MySQL 查询
+                      └──是──> ZREVRANGE 榜单 → MySQL 批量补全可见帖子 → items
+```
+
+```bash
+# 读取热榜；公开接口不需要 Token；limit 默认 20、上限 50
+curl -s http://localhost:8080/api/v1/hot
+curl -s 'http://localhost:8080/api/v1/hot?limit=10'
+```
+
+- 热度公式为 `(like_weight*like_count + comment_weight*comment_count + collect_weight*collect_count) / (帖龄小时 + smoothing_hours)^exponent`，默认权重 1/3/2、平滑项 2 小时、指数 1.2；计数取自 `posts` 当前冗余列，取消互动后的净效果在下一次物化时体现。
+- 候选范围为计算时最近 24 小时、`posts.status = 0` 且作者行存在的帖子，不按作者禁用状态过滤；按 `score DESC, post_id DESC` 取 Top100，同分按帖子 ID 倒序。
+- 榜单只保存候选 ID 与 score，不缓存正文和作者；读取按候选 ID 批量回查 MySQL 并再次过滤 `status = 0` 与作者行存在性，过滤掉的候选继续向后取足 `limit`。
+- `hot:post:rank` 与 `hot:post:rank:ready` 在成功发布后同时设置为 `hot.rank_ttl`（默认 30 分钟），读取不续期。快照为空时删除正式榜单、仅保留就绪标记；就绪标记存在且榜单不存在表示有效空榜单，返回 `[]` 且不重复回源。
+- 定时 worker 与读 miss 共用 `hot:post:rank:lock`（默认 TTL 10 秒）；构建先写独占临时 Key，再用 Lua 脚本校验 token 和预期条目数，校验通过后原子替换正式榜单、设置就绪标记并删除锁。错误 token 或临时榜单条目数不符时，脚本不修改正式榜单、就绪标记或锁；只有预期条目数为零时才发布空快照。读取 miss 的构建受 `hot.materialize.timeout` 限制，整个读取受 `hot.read.timeout` 限制；锁被占用、构建失败或未能发布时，会在剩余预算内直接回源 MySQL，不写缓存。
+- Redis 故障时读取返回 `503`，不直接回源 MySQL，避免缓存故障期间放大数据库压力；Redis 重启或 Key 丢失后由下一次读取或 worker 重建。
+- 与帖子/Feed 一致，不按 `users.status` 过滤作者；已删除或无作者候选不会返回。接口不返回热度 score、排名位次与帖子 `status`，也不支持游标翻页。
+- 多实例都会运行定时 worker，共享锁保证同一时刻只有一个构建者；启动相位不一致时可能出现更频繁但幂等的刷新，本次不做选主。
 
 ## 接口
 
@@ -481,4 +529,8 @@ go run ./cmd/migrate -action force -version 1
 - [x] 关注与取关失效关注者缓存；取关过滤立即生效；读取只返回当前关注关系内、`status = 0` 且作者行存在的帖子
 - [x] `GET /api/v1/feed` 鉴权、空列表 `[]`、末页 `next_cursor = null`、参数非法 400、依赖错误 503；双键游标同毫秒 tie 排序与跨页不重复
 - [x] Feed 读取总期限覆盖重建、扫描、补全与降级；共享 Redis 客户端启用 `ContextTimeoutEnabled` 并通过命令/Lua/pipeline 超时测试
+- [x] 热榜 worker 启动后立即物化、默认每 5 分钟刷新；共享锁串行构建、临时 Key 原子替换、空榜单保留就绪标记并设置 30 分钟 TTL
+- [x] 热榜候选只取最近 24 小时 `status = 0` 且作者行存在的帖子，按可配置权重/平滑项/指数计算并取 Top100，同分 ID 倒序
+- [x] `GET /api/v1/hot` 公开读取、`limit` 校验、空列表 `[]`、只返回当前 MySQL 可见帖子；读取未命中会回源构建并发布，锁占用或构建失败按剩余预算直接回源且不写缓存
+- [x] 热榜读取不续期 TTL；Redis 错误不直接回源并返回 `503`；共享 Redis 客户端 context 超时与读总期限覆盖构建/补全/回源
 - [x] `make vet`、`make test`、`make build` 通过

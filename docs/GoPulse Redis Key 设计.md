@@ -4,7 +4,7 @@
 
 ## Key 总览
 
-基线保留 6 类 Key。session 保存登录状态；限流计数限制注册与登录频率；Feed 收件箱、其就绪标记和热榜保存可从 MySQL 重建的结果；锁协调重建过程。
+基线保留 7 类 Key。session 保存登录状态；限流计数限制注册与登录频率；Feed 收件箱、其就绪标记和热榜结果保存可从 MySQL 重建的缓存；锁协调重建过程。
 
 | Key | 类型 | 类别 | 内容 | TTL |
 |---|---|---|---|---|
@@ -13,7 +13,8 @@
 | `feed:{userId}` | ZSet | 缓存 | 最多 500 条候选；member 为 20 位补零帖子 ID，score 为发布时间毫秒 | 最后一次成功扇出或重建发布后 7 天 |
 | `feed:ready:{userId}` | String | 标记 | 值为 `1`，表示收件箱已完成一次重建或确认空 | 成功重建发布后固定 7 天；扇出与读取均不续期 |
 | `feed:lock:{userId}` | String | 锁 | Feed 重建的随机 owner token | 10 秒 |
-| `hot:post:rank` | ZSet | 缓存 | 最近 24 小时帖子的热榜 Top100 | 30 分钟 |
+| `hot:post:rank` | ZSet | 缓存 | 最近 24 小时帖子的热榜 Top100；member 为 20 位补零帖子 ID，score 为热度 | 成功发布后 30 分钟；读取不续期 |
+| `hot:post:rank:ready` | String | 标记 | 值为 `1`，表示热榜快照有效（包括空榜单） | 与榜单同一次发布设置 30 分钟 |
 
 Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用十进制字符串，ZSet member 补零到 20 位，使字典序与 ID 数值序一致。
 
@@ -65,13 +66,19 @@ Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用�
 ## 5. hot:post:rank — 热榜结果
 
 - member 为 20 位补零帖子 ID；score 为互动计数和帖龄计算出的热度。
-- `score = (like_count + 3*comment_count + 2*collect_count) / (帖龄小时 + 2)^1.2`，权重、平滑项和指数可配置。
-- 榜单包含计算时最近 24 小时内正常帖子的 Top100，每 5 分钟刷新，TTL 为 30 分钟。
-- 互动计数取自 `posts`，包含取消互动后的净效果；不需要互动事件历史或小时桶。
+- `score = (like_weight*like_count + comment_weight*comment_count + collect_weight*collect_count) / (帖龄小时 + smoothing_hours)^exponent`，默认权重 1/3/2、平滑项 2 小时、指数 1.2，权重、平滑项和指数可配置。
+- 榜单包含计算时最近 24 小时内正常帖子（`posts.status = 0` 且作者行存在，不按作者禁用状态过滤）的 Top100，每 5 分钟刷新；成功发布后 TTL 为 30 分钟，读取不续期。
+- 互动计数取自 `posts`，包含取消互动后的净效果；不需要互动事件历史或小时桶。读取时按 MySQL 当前可见性过滤候选，不返回已删除或作者行缺失的帖子。
+- 空 ZSet 无法在 Redis 中保存，因此增加 `hot:post:rank:ready`：快照为空时删除正式榜单、仅设置就绪标记；就绪标记存在且正式榜单不存在表示有效空榜单，读取返回空列表且不重复回源。
+- 定时 worker（默认每 5 分钟）与读取 miss 共用 `hot:post:rank:lock`。定时任务无条件获取锁后构建并发布；读取在就绪标记缺失时尝试获取锁，若就绪标记存在则直接读取快照，若锁被占用或构建失败则按读取预算直接查询 MySQL 返回当前 Top 结果，不写缓存。
+- 构建先写入仅属于本次构建的 `hot:post:rank:tmp:{ownerToken}`（最多 100 条，TTL 30 分钟），再由发布脚本校验锁 token 和本次快照的预期条目数。校验通过后，脚本整体替换正式榜单，设置 `hot:post:rank` 与 `hot:post:rank:ready` 的 30 分钟 TTL，并删除锁。token 不匹配或临时榜单条目数不符时，脚本不修改正式榜单、就绪标记或锁，临时 Key 由构建者清理或 TTL 回收。只有预期条目数为零时才发布空快照；非空快照的临时榜单缺失或过期时不发布。
+- 读取在本次请求总期限内使用 Lua 脚本原子判断就绪标记并读取榜单，随后按候选 ID 批量回查 MySQL 可见性并拼装响应；读取命中不修改榜单、不刷新 TTL。Redis 错误直接返回 `503`，不直接回源 MySQL；仅就绪标记缺失的 miss 会触发回源构建。
+- Redis 丢失榜单、就绪标记与锁不影响 MySQL 业务数据，下一次读取或 worker 立即尝试重建。脚本在单 Redis 实例内对多个热榜 Key 原子执行；未来切到 Redis Cluster 时需要重新设计 key slot。
 
-热榜类包含两个辅助 Key：
+热榜类包含以下辅助 Key：
 
 | Key | 类型 | 内容 | TTL |
 |---|---|---|---|
-| `hot:post:rank:lock` | String | 计算锁的随机 owner token，定时任务和缓存 miss 重建共用 | 10 秒 |
-| `hot:post:rank:tmp:{ownerToken}` | ZSet | 一次构建独占的临时榜单；替换正式榜单后由正式 Key 继承其 TTL | 30 分钟 |
+| `hot:post:rank:lock` | String | 计算锁的随机 owner token，定时任务和读取 miss 回源共用 | 10 秒 |
+| `hot:post:rank:tmp:{ownerToken}` | ZSet | 一次构建独占的临时榜单；发布时 RENAME 替换正式榜单，或失败后清理/过期 | 30 分钟 |
+| `hot:post:rank:ready` | String | 值为 `1`，表示当前榜单快照有效（可为空榜单） | 与榜单同一次发布设置 30 分钟；读取不续期 |

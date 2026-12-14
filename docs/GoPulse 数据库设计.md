@@ -295,3 +295,13 @@ LIMIT 500
 - 读取页面时按候选 ID 批量补全帖子与作者，并通过 `JOIN follows` 再校验当前关注关系，`JOIN users` 要求作者行存在，`posts.status = 0` 要求帖子未删除；不按 `users.status` 过滤，与帖子详情/列表保持一致。
 - 双键游标使用 `(posts.created_at 毫秒时间, posts.id)` 降序的排他上界；`created_at` 等于帖子雪花 ID 的毫秒时间，因此与 Redis member 的补零帖子 ID 排序一致。MySQL 降级分页先按当前关注关系与正常帖子确定最新 500 条候选窗口，再应用游标与 limit。
 - 历史 `post_created` 事件不回放；仍处于待发送状态的事件在 Feed 拓扑存在后会投递，已发送事件覆盖的帖子由首次读取或失效后的懒重建补齐。
+
+## 11. 热榜
+
+本次不为热榜建表或新增索引，也不修改 `000001_init`。热榜的权威数据是 `posts` 与 `users`；Redis 中只有最近 24 小时 Top100 的候选 ID、热度 score 与就绪标记，可从 MySQL 重建。
+
+- 热度取 `posts.like_count`、`comment_count`、`collect_count` 当前值，按 `(like_weight*like_count + comment_weight*comment_count + collect_weight*collect_count) / (帖龄小时 + smoothing_hours)^exponent` 计算；默认权重 1/3/2、平滑项 2 小时、指数 1.2。取消互动后的净计数直接反映在下一次物化结果中，不需要事件历史或小时桶。
+- 物化候选查询按 `posts.idx_created(created_at)` 筛选最近 24 小时，再 `JOIN users` 要求作者行存在，并过滤 `posts.status = 0`；不按 `users.status` 过滤，与帖子详情、列表和 Feed 的可见性约定一致。窗口按 `reference_time - 24h` 确定，`created_at` 晚于参考时间（时钟偏差）的帖子按帖龄 0 处理并保留。
+- 查询按 `score DESC, posts.id DESC` 取 Top100；同分按帖子 ID 倒序，对应 Redis ZSet member 的 20 位补零字典序倒序。本计划不新增预聚合表、小时桶或物化视图，窗口扫描与计算排序是每 5 分钟一次的低频成本。
+- 读取时按快照候选 ID 批量 `JOIN users` 并过滤 `posts.status = 0` 补全帖子与作者；候选被过滤后继续取后续候选补足 `limit`，读取不修改 MySQL 数据。
+- 读 miss 或不等待锁时直接使用同一候选范围与公式查询 MySQL 当前 Top `limit`，不写数据库；定时 worker 与读取回源仅在 Redis 中重建榜单快照，不改变帖子与互动计数。
