@@ -242,3 +242,88 @@ func TestParsePathID(t *testing.T) {
 		}
 	}
 }
+
+type fakeInvalidator struct {
+	calls  []int64
+	err    error
+	onCall func(userID int64)
+}
+
+func (f *fakeInvalidator) Invalidate(_ context.Context, userID int64) error {
+	f.calls = append(f.calls, userID)
+	if f.onCall != nil {
+		f.onCall(userID)
+	}
+	return f.err
+}
+
+func newTestServiceWithInvalidator(t *testing.T, invalidator FeedInvalidator) (*Service, *fakeStore) {
+	t.Helper()
+	node, err := snowflake.NewNode(1)
+	if err != nil {
+		t.Fatalf("创建雪花节点失败: %v", err)
+	}
+	store := newFakeStore()
+	store.statuses[7] = StatusActive
+	store.statuses[8] = StatusActive
+	return NewService(Options{Repo: store, IDs: node, Invalidator: invalidator}), store
+}
+
+func TestFollowAndUnfollowInvalidateFollowerFeed(t *testing.T) {
+	invalidator := &fakeInvalidator{}
+	svc, store := newTestServiceWithInvalidator(t, invalidator)
+	ctx := context.Background()
+
+	if err := svc.Follow(ctx, 7, 8); err != nil {
+		t.Fatalf("关注失败: %v", err)
+	}
+	if len(invalidator.calls) != 1 || invalidator.calls[0] != 7 {
+		t.Fatalf("首次关注后应失效关注者 7 的缓存，实际 %v", invalidator.calls)
+	}
+
+	// 重复关注没有新增关系，不重复失效。
+	if err := svc.Follow(ctx, 7, 8); err != nil {
+		t.Fatalf("重复关注失败: %v", err)
+	}
+	if len(invalidator.calls) != 1 {
+		t.Fatalf("重复关注不应再次失效，实际 %v", invalidator.calls)
+	}
+
+	if err := svc.Unfollow(ctx, 7, 8); err != nil {
+		t.Fatalf("取关失败: %v", err)
+	}
+	if len(invalidator.calls) != 2 || invalidator.calls[1] != 7 {
+		t.Fatalf("取关后应失效关注者缓存，实际 %v", invalidator.calls)
+	}
+	if len(store.follows) != 0 {
+		t.Fatal("取关应删除关系")
+	}
+}
+
+func TestInvalidationFailureDoesNotChangeFollowResult(t *testing.T) {
+	invalidator := &fakeInvalidator{err: errors.New("redis down")}
+	svc, _ := newTestServiceWithInvalidator(t, invalidator)
+	ctx := context.Background()
+
+	if err := svc.Follow(ctx, 7, 8); err != nil {
+		t.Fatalf("缓存失效失败不应影响关注成功: %v", err)
+	}
+	if err := svc.Unfollow(ctx, 7, 8); err != nil {
+		t.Fatalf("缓存失效失败不应影响取关成功: %v", err)
+	}
+	if len(invalidator.calls) != 2 {
+		t.Fatalf("关注与取关都应尝试失效，实际 %v", invalidator.calls)
+	}
+}
+
+func TestFailedFollowWriteDoesNotInvalidate(t *testing.T) {
+	invalidator := &fakeInvalidator{}
+	svc, store := newTestServiceWithInvalidator(t, invalidator)
+	store.createErr = errors.New("mysql down")
+	if err := svc.Follow(context.Background(), 7, 8); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	if len(invalidator.calls) != 0 {
+		t.Fatalf("写库失败不应清理缓存，实际 %v", invalidator.calls)
+	}
+}
