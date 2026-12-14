@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -40,6 +41,15 @@ const (
 	MaxInteractionPageLimit = 100
 	// MaxFeedPageLimit 是 Feed 列表单页条数的硬上限。
 	MaxFeedPageLimit = 100
+	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
+	MaxHotPageLimit = 100
+	// MaxHotScoreWeight 限制权重，避免与 INT UNSIGNED 计数相乘、求和时溢出。
+	MaxHotScoreWeight = 1e6
+	// MinHotScoreSmoothingHours 与 MaxHotScoreSmoothingHours 限制帖龄平滑项（小时）。
+	MinHotScoreSmoothingHours = 1e-6
+	MaxHotScoreSmoothingHours = 1e6
+	// MaxHotScoreExponent 配合平滑项范围，使 0-24 小时帖龄的幂值在 [1e-60, 2e60) 内。
+	MaxHotScoreExponent = 10
 	// MaxRelayBatchSize 是 relay 单批事件数的硬上限。
 	MaxRelayBatchSize = 1000
 	// MaxConsumerPrefetch 是消费者未确认消息数的硬上限。
@@ -60,6 +70,7 @@ type Config struct {
 	Auth         AuthConfig         `mapstructure:"auth"`
 	Post         PostConfig         `mapstructure:"post"`
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
+	Hot          HotConfig          `mapstructure:"hot"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Feed         FeedConfig         `mapstructure:"feed"`
@@ -126,6 +137,49 @@ type InteractionPageConfig struct {
 	DefaultLimit int `mapstructure:"default_limit"`
 	// MaxLimit 是客户端可请求的最大条数。
 	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// HotConfig 是热榜模块的参数。
+type HotConfig struct {
+	Page        HotPageConfig        `mapstructure:"page"`
+	Read        HotReadConfig        `mapstructure:"read"`
+	Materialize HotMaterializeConfig `mapstructure:"materialize"`
+	// RankTTL 是榜单与就绪标记成功发布后的 TTL。
+	RankTTL time.Duration  `mapstructure:"rank_ttl"`
+	Score   HotScoreConfig `mapstructure:"score"`
+}
+
+// HotPageConfig 是热榜列表的参数。
+type HotPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// HotReadConfig 是热榜单次读取的参数。
+type HotReadConfig struct {
+	// Timeout 限制一次读取的缓存访问、回源构建与降级查询总期限。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// HotMaterializeConfig 是热榜定时物化与回源的参数。
+type HotMaterializeConfig struct {
+	// Interval 是定时刷新周期。
+	Interval time.Duration `mapstructure:"interval"`
+	// Timeout 限制一次构建的 MySQL 快照查询、临时写入与发布。
+	Timeout time.Duration `mapstructure:"timeout"`
+	// LockTTL 是构建锁与定时刷新锁的过期时间。
+	LockTTL time.Duration `mapstructure:"lock_ttl"`
+}
+
+// HotScoreConfig 是热度计算公式的参数。
+type HotScoreConfig struct {
+	LikeWeight     float64 `mapstructure:"like_weight"`
+	CommentWeight  float64 `mapstructure:"comment_weight"`
+	CollectWeight  float64 `mapstructure:"collect_weight"`
+	SmoothingHours float64 `mapstructure:"smoothing_hours"`
+	Exponent       float64 `mapstructure:"exponent"`
 }
 
 // RelayConfig 是 outbox 投递器的参数。
@@ -433,6 +487,41 @@ func (c *Config) Validate() error {
 			MaxInteractionPageLimit, c.Interaction.Page.MaxLimit)
 	}
 
+	// 热榜参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Hot.Page.DefaultLimit < 1 {
+		add("hot.page.default_limit 至少为 1，当前为 %d", c.Hot.Page.DefaultLimit)
+	}
+	if c.Hot.Page.MaxLimit < c.Hot.Page.DefaultLimit {
+		add("hot.page.max_limit 不能小于 hot.page.default_limit（%d），当前为 %d",
+			c.Hot.Page.DefaultLimit, c.Hot.Page.MaxLimit)
+	}
+	if c.Hot.Page.MaxLimit > MaxHotPageLimit {
+		add("hot.page.max_limit 不能超过 %d，当前为 %d", MaxHotPageLimit, c.Hot.Page.MaxLimit)
+	}
+	if c.Hot.Materialize.Interval < time.Second {
+		add("hot.materialize.interval 至少为 1s，当前为 %s", c.Hot.Materialize.Interval)
+	}
+	validatePositive(add, "hot.read.timeout", c.Hot.Read.Timeout)
+	validatePositive(add, "hot.materialize.timeout", c.Hot.Materialize.Timeout)
+	validatePositive(add, "hot.materialize.lock_ttl", c.Hot.Materialize.LockTTL)
+	validatePositive(add, "hot.rank_ttl", c.Hot.RankTTL)
+	if c.Hot.Read.Timeout > 0 && c.Hot.Materialize.Timeout > 0 &&
+		c.Hot.Read.Timeout <= c.Hot.Materialize.Timeout {
+		add("hot.read.timeout 必须大于 hot.materialize.timeout（%s），当前为 %s",
+			c.Hot.Materialize.Timeout, c.Hot.Read.Timeout)
+	}
+	if c.Hot.Materialize.Timeout > 0 && c.Hot.Materialize.LockTTL > 0 &&
+		c.Hot.Materialize.LockTTL < c.Hot.Materialize.Timeout {
+		add("hot.materialize.lock_ttl 不能小于 hot.materialize.timeout（%s），当前为 %s",
+			c.Hot.Materialize.Timeout, c.Hot.Materialize.LockTTL)
+	}
+	if c.Hot.Materialize.Interval > 0 && c.Hot.RankTTL > 0 &&
+		c.Hot.RankTTL <= c.Hot.Materialize.Interval {
+		add("hot.rank_ttl 必须大于 hot.materialize.interval（%s），当前为 %s",
+			c.Hot.Materialize.Interval, c.Hot.RankTTL)
+	}
+	validateHotScore(add, c.Hot.Score)
+
 	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
 	if c.Relay.PollInterval < MinPollInterval {
 		add("relay.poll_interval 至少为 %s，当前为 %s", MinPollInterval, c.Relay.PollInterval)
@@ -548,6 +637,44 @@ func validateTrustedProxy(proxy string) error {
 	return nil
 }
 
+// validateHotScore 校验热度公式参数的安全范围，且要求至少一个权重为正。
+func validateHotScore(add func(string, ...any), score HotScoreConfig) {
+	weights := []struct {
+		name  string
+		value float64
+	}{
+		{"hot.score.like_weight", score.LikeWeight},
+		{"hot.score.comment_weight", score.CommentWeight},
+		{"hot.score.collect_weight", score.CollectWeight},
+	}
+	positive := false
+	for _, weight := range weights {
+		if math.IsNaN(weight.value) || math.IsInf(weight.value, 0) {
+			add("%s 必须是有限数，当前为 %v", weight.name, weight.value)
+			continue
+		}
+		if weight.value < 0 || weight.value > MaxHotScoreWeight {
+			add("%s 必须在 [0, %g] 内，当前为 %v", weight.name, MaxHotScoreWeight, weight.value)
+			continue
+		}
+		if weight.value > 0 {
+			positive = true
+		}
+	}
+	if !positive {
+		add("hot.score 至少需要一个正权重")
+	}
+	if math.IsNaN(score.SmoothingHours) || math.IsInf(score.SmoothingHours, 0) ||
+		score.SmoothingHours < MinHotScoreSmoothingHours || score.SmoothingHours > MaxHotScoreSmoothingHours {
+		add("hot.score.smoothing_hours 必须为 [%g, %g] 内的有限数，当前为 %v",
+			MinHotScoreSmoothingHours, MaxHotScoreSmoothingHours, score.SmoothingHours)
+	}
+	if math.IsNaN(score.Exponent) || math.IsInf(score.Exponent, 0) ||
+		score.Exponent <= 0 || score.Exponent > MaxHotScoreExponent {
+		add("hot.score.exponent 必须为 (0, %g] 内的有限数，当前为 %v", MaxHotScoreExponent, score.Exponent)
+	}
+}
+
 // ValidateAuth 校验 HTTP 服务特有的认证与限流配置。
 // 与 Validate 分开，使不提供 JWT 密钥的迁移命令仍可执行。
 func (c *Config) ValidateAuth() error {
@@ -642,6 +769,19 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("interaction.max_body_bytes", 16384)
 	v.SetDefault("interaction.page.default_limit", 20)
 	v.SetDefault("interaction.page.max_limit", 50)
+
+	v.SetDefault("hot.page.default_limit", 20)
+	v.SetDefault("hot.page.max_limit", 50)
+	v.SetDefault("hot.read.timeout", 10*time.Second)
+	v.SetDefault("hot.materialize.interval", 5*time.Minute)
+	v.SetDefault("hot.materialize.timeout", 5*time.Second)
+	v.SetDefault("hot.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("hot.rank_ttl", 30*time.Minute)
+	v.SetDefault("hot.score.like_weight", 1.0)
+	v.SetDefault("hot.score.comment_weight", 3.0)
+	v.SetDefault("hot.score.collect_weight", 2.0)
+	v.SetDefault("hot.score.smoothing_hours", 2.0)
+	v.SetDefault("hot.score.exponent", 1.2)
 
 	v.SetDefault("relay.poll_interval", time.Second)
 	v.SetDefault("relay.max_backoff", 30*time.Second)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,18 @@ func TestLoadDefaults(t *testing.T) {
 		{"interaction.max_body_bytes", cfg.Interaction.MaxBodyBytes, int64(16384)},
 		{"interaction.page.default_limit", cfg.Interaction.Page.DefaultLimit, 20},
 		{"interaction.page.max_limit", cfg.Interaction.Page.MaxLimit, 50},
+		{"hot.page.default_limit", cfg.Hot.Page.DefaultLimit, 20},
+		{"hot.page.max_limit", cfg.Hot.Page.MaxLimit, 50},
+		{"hot.read.timeout", cfg.Hot.Read.Timeout, 10 * time.Second},
+		{"hot.materialize.interval", cfg.Hot.Materialize.Interval, 5 * time.Minute},
+		{"hot.materialize.timeout", cfg.Hot.Materialize.Timeout, 5 * time.Second},
+		{"hot.materialize.lock_ttl", cfg.Hot.Materialize.LockTTL, 10 * time.Second},
+		{"hot.rank_ttl", cfg.Hot.RankTTL, 30 * time.Minute},
+		{"hot.score.like_weight", cfg.Hot.Score.LikeWeight, 1.0},
+		{"hot.score.comment_weight", cfg.Hot.Score.CommentWeight, 3.0},
+		{"hot.score.collect_weight", cfg.Hot.Score.CollectWeight, 2.0},
+		{"hot.score.smoothing_hours", cfg.Hot.Score.SmoothingHours, 2.0},
+		{"hot.score.exponent", cfg.Hot.Score.Exponent, 1.2},
 		{"relay.poll_interval", cfg.Relay.PollInterval, time.Second},
 		{"relay.max_backoff", cfg.Relay.MaxBackoff, 30 * time.Second},
 		{"relay.batch_size", cfg.Relay.BatchSize, 100},
@@ -214,6 +227,70 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			c.Feed.Consumer.RetryBackoff = time.Second
 			c.Feed.Consumer.MaxRetryBackoff = 500 * time.Millisecond
 		}, "feed.consumer.max_retry_backoff"},
+		{"热榜默认分页非正", func(c *Config) { c.Hot.Page.DefaultLimit = 0 }, "hot.page.default_limit"},
+		{"热榜分页上限小于默认值", func(c *Config) {
+			c.Hot.Page.DefaultLimit = 20
+			c.Hot.Page.MaxLimit = 19
+		}, "hot.page.max_limit"},
+		{"热榜分页上限超过硬上限", func(c *Config) {
+			c.Hot.Page.MaxLimit = MaxHotPageLimit + 1
+		}, "hot.page.max_limit"},
+		{"热榜读取期限非正", func(c *Config) { c.Hot.Read.Timeout = 0 }, "hot.read.timeout"},
+		{"热榜读取期限不大于构建期限", func(c *Config) {
+			c.Hot.Read.Timeout = 5 * time.Second
+			c.Hot.Materialize.Timeout = 5 * time.Second
+		}, "hot.read.timeout"},
+		{"热榜构建期限非正", func(c *Config) { c.Hot.Materialize.Timeout = 0 }, "hot.materialize.timeout"},
+		{"热榜构建锁 TTL 非正", func(c *Config) { c.Hot.Materialize.LockTTL = 0 }, "hot.materialize.lock_ttl"},
+		{"热榜构建锁 TTL 小于构建期限", func(c *Config) {
+			c.Hot.Materialize.Timeout = 6 * time.Second
+			c.Hot.Materialize.LockTTL = 5 * time.Second
+		}, "hot.materialize.lock_ttl"},
+		{"热榜刷新间隔过短", func(c *Config) {
+			c.Hot.Materialize.Interval = 500 * time.Millisecond
+		}, "hot.materialize.interval"},
+		{"热榜 TTL 非正", func(c *Config) { c.Hot.RankTTL = 0 }, "hot.rank_ttl"},
+		{"热榜 TTL 不大于刷新间隔", func(c *Config) {
+			c.Hot.RankTTL = 5 * time.Minute
+			c.Hot.Materialize.Interval = 5 * time.Minute
+		}, "hot.rank_ttl"},
+		{"热榜点赞权重为负", func(c *Config) { c.Hot.Score.LikeWeight = -1 }, "hot.score.like_weight"},
+		{"热榜权重全为零", func(c *Config) {
+			c.Hot.Score.LikeWeight = 0
+			c.Hot.Score.CommentWeight = 0
+			c.Hot.Score.CollectWeight = 0
+		}, "hot.score"},
+		{"热榜平滑项为零", func(c *Config) { c.Hot.Score.SmoothingHours = 0 }, "hot.score.smoothing_hours"},
+		{"热榜指数为负", func(c *Config) { c.Hot.Score.Exponent = -1 }, "hot.score.exponent"},
+		{"热榜权重为 NaN", func(c *Config) { c.Hot.Score.LikeWeight = math.NaN() }, "hot.score.like_weight"},
+		{"热榜权重为 Inf", func(c *Config) { c.Hot.Score.CommentWeight = math.Inf(1) }, "hot.score.comment_weight"},
+		{"热榜平滑项为 NaN", func(c *Config) { c.Hot.Score.SmoothingHours = math.NaN() }, "hot.score.smoothing_hours"},
+		{"热榜指数为 Inf", func(c *Config) { c.Hot.Score.Exponent = math.Inf(1) }, "hot.score.exponent"},
+		{"热榜指数导致 POW 溢出", func(c *Config) { c.Hot.Score.Exponent = 1000 }, "hot.score.exponent"},
+		{"热榜点赞权重超过上限", func(c *Config) {
+			c.Hot.Score.LikeWeight = math.Nextafter(MaxHotScoreWeight, math.Inf(1))
+		}, "hot.score.like_weight"},
+		{"热榜评论权重导致乘法溢出", func(c *Config) {
+			c.Hot.Score.CommentWeight = math.MaxFloat64
+		}, "hot.score.comment_weight"},
+		{"热榜收藏权重超过上限", func(c *Config) {
+			c.Hot.Score.CollectWeight = math.Nextafter(MaxHotScoreWeight, math.Inf(1))
+		}, "hot.score.collect_weight"},
+		{"热榜平滑项低于下限", func(c *Config) {
+			c.Hot.Score.SmoothingHours = math.Nextafter(MinHotScoreSmoothingHours, 0)
+		}, "hot.score.smoothing_hours"},
+		{"热榜平滑项导致分母下溢", func(c *Config) {
+			c.Hot.Score.SmoothingHours = math.SmallestNonzeroFloat64
+		}, "hot.score.smoothing_hours"},
+		{"热榜平滑项超过上限", func(c *Config) {
+			c.Hot.Score.SmoothingHours = math.Nextafter(MaxHotScoreSmoothingHours, math.Inf(1))
+		}, "hot.score.smoothing_hours"},
+		{"热榜平滑项导致 POW 溢出", func(c *Config) {
+			c.Hot.Score.SmoothingHours = math.MaxFloat64
+		}, "hot.score.smoothing_hours"},
+		{"热榜指数超过上限", func(c *Config) {
+			c.Hot.Score.Exponent = math.Nextafter(MaxHotScoreExponent, math.Inf(1))
+		}, "hot.score.exponent"},
 	}
 
 	base, err := Load(missingConfigPath(t))
@@ -231,6 +308,41 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantMsg) {
 				t.Errorf("错误信息 %q 未包含 %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestValidateAcceptsHotScoreBounds(t *testing.T) {
+	base, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载默认配置失败: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*HotScoreConfig)
+	}{
+		{"权重和指数上限、平滑项下限", func(s *HotScoreConfig) {
+			s.LikeWeight, s.CommentWeight, s.CollectWeight = MaxHotScoreWeight, MaxHotScoreWeight, MaxHotScoreWeight
+			s.SmoothingHours, s.Exponent = MinHotScoreSmoothingHours, MaxHotScoreExponent
+		}},
+		{"权重、指数和平滑项上限", func(s *HotScoreConfig) {
+			s.LikeWeight, s.CommentWeight, s.CollectWeight = MaxHotScoreWeight, MaxHotScoreWeight, MaxHotScoreWeight
+			s.SmoothingHours, s.Exponent = MaxHotScoreSmoothingHours, MaxHotScoreExponent
+		}},
+		{"仅一个正权重", func(s *HotScoreConfig) {
+			s.LikeWeight, s.CommentWeight, s.CollectWeight = 0, 0, 1
+		}},
+		{"指数接近零", func(s *HotScoreConfig) {
+			s.Exponent = math.SmallestNonzeroFloat64
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := *base
+			tc.mutate(&cfg.Hot.Score)
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("合法边界参数不应报错: %v", err)
 			}
 		})
 	}
@@ -393,6 +505,44 @@ func TestLoadFeedFromEnv(t *testing.T) {
 		cfg.Feed.Consumer.RetryBackoff != 200*time.Millisecond ||
 		cfg.Feed.Consumer.MaxRetryBackoff != 8*time.Second {
 		t.Errorf("Feed 消费者配置未从环境变量读取: %+v", cfg.Feed.Consumer)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
+	}
+}
+
+func TestLoadHotFromEnv(t *testing.T) {
+	t.Setenv("GOPULSE_HOT_PAGE_DEFAULT_LIMIT", "10")
+	t.Setenv("GOPULSE_HOT_PAGE_MAX_LIMIT", "80")
+	t.Setenv("GOPULSE_HOT_READ_TIMEOUT", "9s")
+	t.Setenv("GOPULSE_HOT_MATERIALIZE_INTERVAL", "2m")
+	t.Setenv("GOPULSE_HOT_MATERIALIZE_TIMEOUT", "4s")
+	t.Setenv("GOPULSE_HOT_MATERIALIZE_LOCK_TTL", "12s")
+	t.Setenv("GOPULSE_HOT_RANK_TTL", "20m")
+	t.Setenv("GOPULSE_HOT_SCORE_LIKE_WEIGHT", "2.5")
+	t.Setenv("GOPULSE_HOT_SCORE_COMMENT_WEIGHT", "4")
+	t.Setenv("GOPULSE_HOT_SCORE_COLLECT_WEIGHT", "1.5")
+	t.Setenv("GOPULSE_HOT_SCORE_SMOOTHING_HOURS", "3.5")
+	t.Setenv("GOPULSE_HOT_SCORE_EXPONENT", "1.1")
+
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if cfg.Hot.Page.DefaultLimit != 10 || cfg.Hot.Page.MaxLimit != 80 {
+		t.Errorf("热榜分页配置未从环境变量读取: %+v", cfg.Hot.Page)
+	}
+	if cfg.Hot.Read.Timeout != 9*time.Second ||
+		cfg.Hot.Materialize.Interval != 2*time.Minute ||
+		cfg.Hot.Materialize.Timeout != 4*time.Second ||
+		cfg.Hot.Materialize.LockTTL != 12*time.Second ||
+		cfg.Hot.RankTTL != 20*time.Minute {
+		t.Errorf("热榜时间配置未从环境变量读取: %+v", cfg.Hot)
+	}
+	if cfg.Hot.Score.LikeWeight != 2.5 || cfg.Hot.Score.CommentWeight != 4 ||
+		cfg.Hot.Score.CollectWeight != 1.5 || cfg.Hot.Score.SmoothingHours != 3.5 ||
+		cfg.Hot.Score.Exponent != 1.1 {
+		t.Errorf("热榜公式配置未从环境变量读取: %+v", cfg.Hot.Score)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("合法配置不应报错: %v", err)
