@@ -44,6 +44,14 @@ func newEngine(probers ...health.Prober) *gin.Engine {
 		Notification: config.NotificationConfig{
 			Page: config.NotificationPageConfig{DefaultLimit: 20, MaxLimit: 50},
 		},
+		Feed: config.FeedConfig{
+			Page: config.FeedPageConfig{DefaultLimit: 20, MaxLimit: 50},
+			Read: config.FeedReadConfig{Timeout: 10 * time.Second},
+			Rebuild: config.FeedRebuildConfig{
+				LockTTL: 10 * time.Second,
+				Timeout: 5 * time.Second,
+			},
+		},
 	}
 	engine, err := New(Deps{
 		Config: cfg,

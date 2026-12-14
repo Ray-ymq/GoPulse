@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.5.0
+  version: 0.6.0
   description: |
-    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动与通知接口，
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动、通知与 Feed 接口，
     业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
   contact:
     name: GoPulse
@@ -27,6 +27,8 @@ tags:
     description: 点赞、收藏、评论与我赞过/我收藏
   - name: notification
     description: 通知列表、未读数与已读标记
+  - name: feed
+    description: 当前用户的关注 Feed
 security:
   - bearerAuth: []
 paths:
@@ -947,6 +949,51 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/feed:
+    get:
+      tags: [feed]
+      summary: 关注 Feed
+      description: |
+        返回当前用户关注的人发布的可见帖子，按 `(published_at_ms, post_id)` 双键倒序分页。
+
+        - 当前用户 ID 只来自鉴权上下文；没有 `userId` 参数，不能读取他人的 Feed。
+        - 候选在 `post_created` 事件扇出后写入 Redis 收件箱（每个用户最多 500 条）；
+          收件箱未初始化、就绪标记到期或失效时，按 MySQL 当前关注关系与正常帖子懒重建。
+        - `limit`：省略时取 `feed.page.default_limit`（默认 20），必须是 1～`feed.page.max_limit`
+          （默认 50）的整数，越界返回 `400`。
+        - `cursor`：上一页返回的 `next_cursor`，格式为 `<published_at_ms>:<post_id>`，作为排他上界；
+          两段都必须是正十进制整数，不接受符号、空白、前导零或多余段，非法返回 `400`。
+          客户端必须原样回传，不能用响应里的秒级 `created_at` 自行拼接；不校验该帖子是否存在。
+        - 只返回当前关注关系内、`status = 0` 且作者行存在的帖子；作者被禁用不影响其帖子可见性。
+        - `items` 与帖子列表元素结构一致，为空时是 `[]`；到达 500 条候选窗口末尾或没有更多可见候选时
+          `next_cursor` 为 `null`。`next_cursor` 只基于本页最后一条可见帖子生成。
+        - 读取不是跨页快照：翻页期间关注关系、缓存或帖子状态变化可能导致后续页集合变化。
+        - 整个读取（就绪检查、重建、扫描、补全与降级）受 `feed.read.timeout` 限制，默认 10 秒；
+          超时或依赖不可用且无法完成降级时返回 `503`。
+      operationId: getFeed
+      parameters:
+        - $ref: '#/components/parameters/FeedCursor'
+        - $ref: '#/components/parameters/FeedLimit'
+      responses:
+        '200':
+          description: Feed 列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -1061,6 +1108,28 @@ components:
       description: |
         单页条数，省略时取 `interaction.page.default_limit`（默认 20）。
         必须是 1～`interaction.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    FeedCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，格式为 `<published_at_ms>:<post_id>`，
+        表示 `(published_at_ms, post_id)` 降序的排他上界。两段都是不带前导零的正十进制整数；
+        省略表示第一页，非法值返回 `400`。客户端应原样回传，不使用 `created_at` 自行拼接。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*:[1-9][0-9]*$'
+        examples: ['1797147882000:2131807509009141760']
+    FeedLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `feed.page.default_limit`（默认 20）。
+        必须是 1～`feed.page.max_limit`（默认 50）的整数，越界返回 `400`。
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
@@ -1796,3 +1865,28 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/ReadAllResult'
+    FeedPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: Feed 帖子列表，元素结构与 `Post` 一致；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: |
+            还有可见候选时是本页最后一条可见帖子的 `<published_at_ms>:<post_id>`，
+            候选窗口耗尽或没有更多可见帖子时为 `null`
+          examples: ['1797147882000:2131807509009141760']
+    FeedPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FeedPage'

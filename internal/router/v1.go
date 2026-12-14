@@ -5,6 +5,7 @@ import (
 
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
+	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/follow"
 	"gopulse/internal/modules/interaction"
 	"gopulse/internal/modules/notification"
@@ -61,9 +62,14 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		IDs:  deps.IDs,
 		Page: cfg.Post.Page,
 	}))
+	feedRepo := feed.NewRepository(deps.DB)
+	feedCache := feed.NewCache(deps.Redis, cfg.Feed.Rebuild.LockTTL)
+	feedCache.SetLogger(deps.Logger)
 	followHandler := follow.NewHandler(follow.NewService(follow.Options{
-		Repo: follow.NewRepository(deps.DB),
-		IDs:  deps.IDs,
+		Repo:        follow.NewRepository(deps.DB),
+		IDs:         deps.IDs,
+		Invalidator: feedCache,
+		Logger:      deps.Logger,
 	}))
 	// 互动模块：点赞、收藏、评论与互动列表。计数维护与事件写入都在其仓储事务内完成。
 	interactionHandler := interaction.NewHandler(interaction.NewService(interaction.Options{
@@ -120,4 +126,15 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	notifications.GET("/unread-count", notificationHandler.UnreadCount)
 	notifications.POST("/read-all", notificationHandler.MarkAllRead)
 	notifications.POST("/:notificationId/read", notificationHandler.MarkRead)
+
+	// Feed 只读取当前用户自己的收件箱，始终要求 JWT + session + 账号状态校验。
+	feedHandler := feed.NewHandler(feed.NewService(feed.Options{
+		Repo:           feedRepo,
+		Cache:          feedCache,
+		Page:           cfg.Feed.Page,
+		ReadTimeout:    cfg.Feed.Read.Timeout,
+		RebuildTimeout: cfg.Feed.Rebuild.Timeout,
+		Logger:         deps.Logger,
+	}))
+	v1.GET("/feed", auth, feedHandler.List)
 }
