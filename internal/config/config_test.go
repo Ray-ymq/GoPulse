@@ -39,6 +39,9 @@ func TestLoadDefaults(t *testing.T) {
 		{"post.max_body_bytes", cfg.Post.MaxBodyBytes, int64(32768)},
 		{"post.page.default_limit", cfg.Post.Page.DefaultLimit, 20},
 		{"post.page.max_limit", cfg.Post.Page.MaxLimit, 50},
+		{"interaction.max_body_bytes", cfg.Interaction.MaxBodyBytes, int64(16384)},
+		{"interaction.page.default_limit", cfg.Interaction.Page.DefaultLimit, 20},
+		{"interaction.page.max_limit", cfg.Interaction.Page.MaxLimit, 50},
 		{"relay.poll_interval", cfg.Relay.PollInterval, time.Second},
 		{"relay.max_backoff", cfg.Relay.MaxBackoff, 30 * time.Second},
 		{"relay.batch_size", cfg.Relay.BatchSize, 100},
@@ -128,6 +131,15 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			c.Post.Page.MaxLimit = 19
 		}, "post.page.max_limit"},
 		{"分页上限超过硬上限", func(c *Config) { c.Post.Page.MaxLimit = MaxPostPageLimit + 1 }, "post.page.max_limit"},
+		{"评论请求体上限非正", func(c *Config) { c.Interaction.MaxBodyBytes = 0 }, "interaction.max_body_bytes"},
+		{"互动默认分页非正", func(c *Config) { c.Interaction.Page.DefaultLimit = 0 }, "interaction.page.default_limit"},
+		{"互动分页上限小于默认值", func(c *Config) {
+			c.Interaction.Page.DefaultLimit = 20
+			c.Interaction.Page.MaxLimit = 19
+		}, "interaction.page.max_limit"},
+		{"互动分页上限超过硬上限", func(c *Config) {
+			c.Interaction.Page.MaxLimit = MaxInteractionPageLimit + 1
+		}, "interaction.page.max_limit"},
 		{"轮询间隔过短", func(c *Config) { c.Relay.PollInterval = 50 * time.Millisecond }, "relay.poll_interval"},
 		{"退避上限小于轮询间隔", func(c *Config) {
 			c.Relay.PollInterval = time.Second

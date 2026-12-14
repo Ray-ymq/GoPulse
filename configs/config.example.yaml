@@ -66,6 +66,14 @@ post:
     default_limit: 20       # 省略 limit 时返回的条数，至少为 1
     max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100
 
+interaction:
+  # 发表评论请求体的字节上限（16 KiB），只用于 POST /api/v1/posts/{postId}/comments。
+  # 1000 个全部用 JSON Unicode 转义的 emoji 约 12014 字节，16 KiB 可覆盖该正文。
+  max_body_bytes: 16384
+  page:
+    default_limit: 20       # 评论列表、我赞过与我收藏省略 limit 时的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+
 relay:
   poll_interval: 1s         # 空闲轮询间隔，也是失败退避起点，至少 100ms
   max_backoff: 30s          # 连续失败退避上限，不小于 poll_interval

@@ -36,6 +36,8 @@ const (
 	MaxPostPageLimit = 100
 	// MaxNotificationPageLimit 是通知列表单页条数的硬上限。
 	MaxNotificationPageLimit = 100
+	// MaxInteractionPageLimit 是评论列表、我赞过与我收藏单页条数的硬上限。
+	MaxInteractionPageLimit = 100
 	// MaxRelayBatchSize 是 relay 单批事件数的硬上限。
 	MaxRelayBatchSize = 1000
 	// MaxConsumerPrefetch 是消费者未确认消息数的硬上限。
@@ -55,6 +57,7 @@ type Config struct {
 	Snowflake    SnowflakeConfig    `mapstructure:"snowflake"`
 	Auth         AuthConfig         `mapstructure:"auth"`
 	Post         PostConfig         `mapstructure:"post"`
+	Interaction  InteractionConfig  `mapstructure:"interaction"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 }
@@ -101,6 +104,21 @@ type PostConfig struct {
 
 // PostPageConfig 是帖子列表的游标分页参数。
 type PostPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// InteractionConfig 是互动接口的参数。
+type InteractionConfig struct {
+	// MaxBodyBytes 是发表评论请求体的字节上限，只用于 POST /posts/{postId}/comments。
+	MaxBodyBytes int64                 `mapstructure:"max_body_bytes"`
+	Page         InteractionPageConfig `mapstructure:"page"`
+}
+
+// InteractionPageConfig 是评论列表、我赞过与我收藏的游标分页参数。
+type InteractionPageConfig struct {
 	// DefaultLimit 是省略 limit 时返回的条数。
 	DefaultLimit int `mapstructure:"default_limit"`
 	// MaxLimit 是客户端可请求的最大条数。
@@ -350,6 +368,22 @@ func (c *Config) Validate() error {
 		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
 	}
 
+	// 互动参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Interaction.MaxBodyBytes <= 0 {
+		add("interaction.max_body_bytes 必须为正整数，当前为 %d", c.Interaction.MaxBodyBytes)
+	}
+	if c.Interaction.Page.DefaultLimit < 1 {
+		add("interaction.page.default_limit 至少为 1，当前为 %d", c.Interaction.Page.DefaultLimit)
+	}
+	if c.Interaction.Page.MaxLimit < c.Interaction.Page.DefaultLimit {
+		add("interaction.page.max_limit 不能小于 interaction.page.default_limit（%d），当前为 %d",
+			c.Interaction.Page.DefaultLimit, c.Interaction.Page.MaxLimit)
+	}
+	if c.Interaction.Page.MaxLimit > MaxInteractionPageLimit {
+		add("interaction.page.max_limit 不能超过 %d，当前为 %d",
+			MaxInteractionPageLimit, c.Interaction.Page.MaxLimit)
+	}
+
 	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
 	if c.Relay.PollInterval < MinPollInterval {
 		add("relay.poll_interval 至少为 %s，当前为 %s", MinPollInterval, c.Relay.PollInterval)
@@ -514,6 +548,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("post.max_body_bytes", 32768)
 	v.SetDefault("post.page.default_limit", 20)
 	v.SetDefault("post.page.max_limit", 50)
+
+	v.SetDefault("interaction.max_body_bytes", 16384)
+	v.SetDefault("interaction.page.default_limit", 20)
+	v.SetDefault("interaction.page.max_limit", 50)
 
 	v.SetDefault("relay.poll_interval", time.Second)
 	v.SetDefault("relay.max_backoff", 30*time.Second)
