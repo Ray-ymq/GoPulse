@@ -91,3 +91,20 @@ notification:
     db_timeout: 5s          # 每条通知写入的超时，必须大于 0
     retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
     max_retry_backoff: 30s  # 退避上限，不小于起点
+
+feed:
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+  read:
+    timeout: 10s            # 鉴权与参数校验后整个 Feed 读取的总期限
+  rebuild:
+    lock_ttl: 10s           # 收件箱重建锁 TTL，不能小于 rebuild.timeout
+    timeout: 5s             # 一次重建的 MySQL 快照查询与 Redis 发布期限
+  consumer:
+    prefetch: 10            # 扇出消费者未确认消息上限，1-100
+    amqp_timeout: 5s        # 每次订阅建立、确认、拒绝、nack 与关闭的超时
+    db_timeout: 5s          # 每页粉丝查询的超时
+    redis_timeout: 5s       # 每批 Redis 扇出脚本的超时
+    retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
+    max_retry_backoff: 30s  # 退避上限，不小于起点

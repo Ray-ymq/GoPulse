@@ -38,6 +38,8 @@ const (
 	MaxNotificationPageLimit = 100
 	// MaxInteractionPageLimit 是评论列表、我赞过与我收藏单页条数的硬上限。
 	MaxInteractionPageLimit = 100
+	// MaxFeedPageLimit 是 Feed 列表单页条数的硬上限。
+	MaxFeedPageLimit = 100
 	// MaxRelayBatchSize 是 relay 单批事件数的硬上限。
 	MaxRelayBatchSize = 1000
 	// MaxConsumerPrefetch 是消费者未确认消息数的硬上限。
@@ -60,6 +62,7 @@ type Config struct {
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
+	Feed         FeedConfig         `mapstructure:"feed"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -161,6 +164,52 @@ type NotificationConsumerConfig struct {
 	AMQPTimeout time.Duration `mapstructure:"amqp_timeout"`
 	// DBTimeout 限制每条通知写入。
 	DBTimeout time.Duration `mapstructure:"db_timeout"`
+	// RetryBackoff 是暂时错误退避的起点。
+	RetryBackoff time.Duration `mapstructure:"retry_backoff"`
+	// MaxRetryBackoff 是暂时错误退避的上限。
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
+}
+
+// FeedConfig 是 Feed 模块的参数。
+type FeedConfig struct {
+	Page     FeedPageConfig     `mapstructure:"page"`
+	Read     FeedReadConfig     `mapstructure:"read"`
+	Rebuild  FeedRebuildConfig  `mapstructure:"rebuild"`
+	Consumer FeedConsumerConfig `mapstructure:"consumer"`
+}
+
+// FeedPageConfig 是 Feed 列表的游标分页参数。
+type FeedPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// FeedReadConfig 是 Feed 单次读取的参数。
+type FeedReadConfig struct {
+	// Timeout 限制鉴权和参数校验后的整个 Feed 读取，包括重建与降级。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// FeedRebuildConfig 是 Feed 收件箱懒重建的参数。
+type FeedRebuildConfig struct {
+	// LockTTL 是重建锁的过期时间。
+	LockTTL time.Duration `mapstructure:"lock_ttl"`
+	// Timeout 限制一次重建的 MySQL 快照查询与 Redis 发布。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// FeedConsumerConfig 是 Feed 扇出消费者的参数。
+type FeedConsumerConfig struct {
+	// Prefetch 是未确认消息上限。
+	Prefetch int `mapstructure:"prefetch"`
+	// AMQPTimeout 限制每次订阅建立、确认、拒绝、nack 与关闭操作。
+	AMQPTimeout time.Duration `mapstructure:"amqp_timeout"`
+	// DBTimeout 限制每页粉丝查询。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+	// RedisTimeout 限制每批 Redis 扇出脚本。
+	RedisTimeout time.Duration `mapstructure:"redis_timeout"`
 	// RetryBackoff 是暂时错误退避的起点。
 	RetryBackoff time.Duration `mapstructure:"retry_backoff"`
 	// MaxRetryBackoff 是暂时错误退避的上限。
@@ -424,6 +473,47 @@ func (c *Config) Validate() error {
 			c.Notification.Consumer.RetryBackoff, c.Notification.Consumer.MaxRetryBackoff)
 	}
 
+	// Feed 参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Feed.Page.DefaultLimit < 1 {
+		add("feed.page.default_limit 至少为 1，当前为 %d", c.Feed.Page.DefaultLimit)
+	}
+	if c.Feed.Page.MaxLimit < c.Feed.Page.DefaultLimit {
+		add("feed.page.max_limit 不能小于 feed.page.default_limit（%d），当前为 %d",
+			c.Feed.Page.DefaultLimit, c.Feed.Page.MaxLimit)
+	}
+	if c.Feed.Page.MaxLimit > MaxFeedPageLimit {
+		add("feed.page.max_limit 不能超过 %d，当前为 %d",
+			MaxFeedPageLimit, c.Feed.Page.MaxLimit)
+	}
+	validatePositive(add, "feed.read.timeout", c.Feed.Read.Timeout)
+	validatePositive(add, "feed.rebuild.timeout", c.Feed.Rebuild.Timeout)
+	validatePositive(add, "feed.rebuild.lock_ttl", c.Feed.Rebuild.LockTTL)
+	if c.Feed.Rebuild.Timeout > 0 && c.Feed.Read.Timeout > 0 &&
+		c.Feed.Read.Timeout <= c.Feed.Rebuild.Timeout {
+		add("feed.read.timeout 必须大于 feed.rebuild.timeout（%s），当前为 %s",
+			c.Feed.Rebuild.Timeout, c.Feed.Read.Timeout)
+	}
+	if c.Feed.Rebuild.Timeout > 0 && c.Feed.Rebuild.LockTTL > 0 &&
+		c.Feed.Rebuild.LockTTL < c.Feed.Rebuild.Timeout {
+		add("feed.rebuild.lock_ttl 不能小于 feed.rebuild.timeout（%s），当前为 %s",
+			c.Feed.Rebuild.Timeout, c.Feed.Rebuild.LockTTL)
+	}
+	if c.Feed.Consumer.Prefetch < 1 || c.Feed.Consumer.Prefetch > MaxConsumerPrefetch {
+		add("feed.consumer.prefetch 必须在 1-%d 之间，当前为 %d",
+			MaxConsumerPrefetch, c.Feed.Consumer.Prefetch)
+	}
+	validatePositive(add, "feed.consumer.amqp_timeout", c.Feed.Consumer.AMQPTimeout)
+	validatePositive(add, "feed.consumer.db_timeout", c.Feed.Consumer.DBTimeout)
+	validatePositive(add, "feed.consumer.redis_timeout", c.Feed.Consumer.RedisTimeout)
+	if c.Feed.Consumer.RetryBackoff < MinPollInterval {
+		add("feed.consumer.retry_backoff 至少为 %s，当前为 %s",
+			MinPollInterval, c.Feed.Consumer.RetryBackoff)
+	}
+	if c.Feed.Consumer.MaxRetryBackoff < c.Feed.Consumer.RetryBackoff {
+		add("feed.consumer.max_retry_backoff 不能小于 feed.consumer.retry_backoff（%s），当前为 %s",
+			c.Feed.Consumer.RetryBackoff, c.Feed.Consumer.MaxRetryBackoff)
+	}
+
 	for _, proxy := range c.App.TrustedProxies {
 		if err := validateTrustedProxy(proxy); err != nil {
 			add("app.trusted_proxies 第 %q 项不合法: %v", proxy, err)
@@ -566,4 +656,16 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("notification.consumer.db_timeout", 5*time.Second)
 	v.SetDefault("notification.consumer.retry_backoff", time.Second)
 	v.SetDefault("notification.consumer.max_retry_backoff", 30*time.Second)
+
+	v.SetDefault("feed.page.default_limit", 20)
+	v.SetDefault("feed.page.max_limit", 50)
+	v.SetDefault("feed.read.timeout", 10*time.Second)
+	v.SetDefault("feed.rebuild.lock_ttl", 10*time.Second)
+	v.SetDefault("feed.rebuild.timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.prefetch", 10)
+	v.SetDefault("feed.consumer.amqp_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.db_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.redis_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.retry_backoff", time.Second)
+	v.SetDefault("feed.consumer.max_retry_backoff", 30*time.Second)
 }

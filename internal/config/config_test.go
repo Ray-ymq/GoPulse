@@ -54,6 +54,17 @@ func TestLoadDefaults(t *testing.T) {
 		{"notification.consumer.db_timeout", cfg.Notification.Consumer.DBTimeout, 5 * time.Second},
 		{"notification.consumer.retry_backoff", cfg.Notification.Consumer.RetryBackoff, time.Second},
 		{"notification.consumer.max_retry_backoff", cfg.Notification.Consumer.MaxRetryBackoff, 30 * time.Second},
+		{"feed.page.default_limit", cfg.Feed.Page.DefaultLimit, 20},
+		{"feed.page.max_limit", cfg.Feed.Page.MaxLimit, 50},
+		{"feed.read.timeout", cfg.Feed.Read.Timeout, 10 * time.Second},
+		{"feed.rebuild.lock_ttl", cfg.Feed.Rebuild.LockTTL, 10 * time.Second},
+		{"feed.rebuild.timeout", cfg.Feed.Rebuild.Timeout, 5 * time.Second},
+		{"feed.consumer.prefetch", cfg.Feed.Consumer.Prefetch, 10},
+		{"feed.consumer.amqp_timeout", cfg.Feed.Consumer.AMQPTimeout, 5 * time.Second},
+		{"feed.consumer.db_timeout", cfg.Feed.Consumer.DBTimeout, 5 * time.Second},
+		{"feed.consumer.redis_timeout", cfg.Feed.Consumer.RedisTimeout, 5 * time.Second},
+		{"feed.consumer.retry_backoff", cfg.Feed.Consumer.RetryBackoff, time.Second},
+		{"feed.consumer.max_retry_backoff", cfg.Feed.Consumer.MaxRetryBackoff, 30 * time.Second},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -170,6 +181,39 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 			c.Notification.Consumer.RetryBackoff = time.Second
 			c.Notification.Consumer.MaxRetryBackoff = 500 * time.Millisecond
 		}, "notification.consumer.max_retry_backoff"},
+		{"Feed 默认分页非正", func(c *Config) { c.Feed.Page.DefaultLimit = 0 }, "feed.page.default_limit"},
+		{"Feed 分页上限小于默认值", func(c *Config) {
+			c.Feed.Page.DefaultLimit = 20
+			c.Feed.Page.MaxLimit = 19
+		}, "feed.page.max_limit"},
+		{"Feed 分页上限超过硬上限", func(c *Config) {
+			c.Feed.Page.MaxLimit = MaxFeedPageLimit + 1
+		}, "feed.page.max_limit"},
+		{"Feed 读取期限非正", func(c *Config) { c.Feed.Read.Timeout = 0 }, "feed.read.timeout"},
+		{"Feed 读取期限不大于重建期限", func(c *Config) {
+			c.Feed.Read.Timeout = 5 * time.Second
+			c.Feed.Rebuild.Timeout = 5 * time.Second
+		}, "feed.read.timeout"},
+		{"Feed 重建期限非正", func(c *Config) { c.Feed.Rebuild.Timeout = 0 }, "feed.rebuild.timeout"},
+		{"Feed 重建锁 TTL 非正", func(c *Config) { c.Feed.Rebuild.LockTTL = 0 }, "feed.rebuild.lock_ttl"},
+		{"Feed 重建锁 TTL 小于重建期限", func(c *Config) {
+			c.Feed.Rebuild.Timeout = 6 * time.Second
+			c.Feed.Rebuild.LockTTL = 5 * time.Second
+		}, "feed.rebuild.lock_ttl"},
+		{"Feed 预取为零", func(c *Config) { c.Feed.Consumer.Prefetch = 0 }, "feed.consumer.prefetch"},
+		{"Feed 预取超过上限", func(c *Config) {
+			c.Feed.Consumer.Prefetch = MaxConsumerPrefetch + 1
+		}, "feed.consumer.prefetch"},
+		{"Feed AMQP 超时为零", func(c *Config) { c.Feed.Consumer.AMQPTimeout = 0 }, "feed.consumer.amqp_timeout"},
+		{"Feed 数据库超时为零", func(c *Config) { c.Feed.Consumer.DBTimeout = 0 }, "feed.consumer.db_timeout"},
+		{"Feed Redis 超时为零", func(c *Config) { c.Feed.Consumer.RedisTimeout = 0 }, "feed.consumer.redis_timeout"},
+		{"Feed 消费退避过短", func(c *Config) {
+			c.Feed.Consumer.RetryBackoff = 10 * time.Millisecond
+		}, "feed.consumer.retry_backoff"},
+		{"Feed 消费退避上限小于起点", func(c *Config) {
+			c.Feed.Consumer.RetryBackoff = time.Second
+			c.Feed.Consumer.MaxRetryBackoff = 500 * time.Millisecond
+		}, "feed.consumer.max_retry_backoff"},
 	}
 
 	base, err := Load(missingConfigPath(t))
@@ -312,6 +356,44 @@ func TestLoadRelayAndNotificationFromEnv(t *testing.T) {
 		t.Errorf("消费者配置未从环境变量读取: %+v", cfg.Notification.Consumer)
 	}
 	// 迁移命令只做共享配置校验，必须接受合法的边界值。
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
+	}
+}
+
+func TestLoadFeedFromEnv(t *testing.T) {
+	t.Setenv("GOPULSE_FEED_PAGE_DEFAULT_LIMIT", "10")
+	t.Setenv("GOPULSE_FEED_PAGE_MAX_LIMIT", "60")
+	t.Setenv("GOPULSE_FEED_READ_TIMEOUT", "9s")
+	t.Setenv("GOPULSE_FEED_REBUILD_LOCK_TTL", "12s")
+	t.Setenv("GOPULSE_FEED_REBUILD_TIMEOUT", "4s")
+	t.Setenv("GOPULSE_FEED_CONSUMER_PREFETCH", "4")
+	t.Setenv("GOPULSE_FEED_CONSUMER_AMQP_TIMEOUT", "6s")
+	t.Setenv("GOPULSE_FEED_CONSUMER_DB_TIMEOUT", "3s")
+	t.Setenv("GOPULSE_FEED_CONSUMER_REDIS_TIMEOUT", "2s")
+	t.Setenv("GOPULSE_FEED_CONSUMER_RETRY_BACKOFF", "200ms")
+	t.Setenv("GOPULSE_FEED_CONSUMER_MAX_RETRY_BACKOFF", "8s")
+
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if cfg.Feed.Page.DefaultLimit != 10 || cfg.Feed.Page.MaxLimit != 60 {
+		t.Errorf("Feed 分页配置未从环境变量读取: %+v", cfg.Feed.Page)
+	}
+	if cfg.Feed.Read.Timeout != 9*time.Second ||
+		cfg.Feed.Rebuild.LockTTL != 12*time.Second ||
+		cfg.Feed.Rebuild.Timeout != 4*time.Second {
+		t.Errorf("Feed 读取/重建配置未从环境变量读取: %+v", cfg.Feed)
+	}
+	if cfg.Feed.Consumer.Prefetch != 4 ||
+		cfg.Feed.Consumer.AMQPTimeout != 6*time.Second ||
+		cfg.Feed.Consumer.DBTimeout != 3*time.Second ||
+		cfg.Feed.Consumer.RedisTimeout != 2*time.Second ||
+		cfg.Feed.Consumer.RetryBackoff != 200*time.Millisecond ||
+		cfg.Feed.Consumer.MaxRetryBackoff != 8*time.Second {
+		t.Errorf("Feed 消费者配置未从环境变量读取: %+v", cfg.Feed.Consumer)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("合法配置不应报错: %v", err)
 	}
