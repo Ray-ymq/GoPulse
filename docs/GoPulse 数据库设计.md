@@ -267,10 +267,31 @@ queue gopulse.notifications.dlq
 | 失败处理 | 暂时错误 nack 后重新入队并指数退避；不可重试的错误 reject 进死信队列 |
 
 - 通知队列绑定三类事件：`follow_created` → `notifications.type = 3`，`like_created` → `1`（写 `post_id`），`comment_created` → `2`（写 `post_id` 与 `comment_id`）。绑定可增量声明，已有队列不需要删除重建。
-- `mandatory` 按事件类型区分：`follow_created`、`like_created`、`comment_created` 为 `true`（无绑定或队列缺失时消息被退回，不标记已发送），`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此运行中删除通知绑定不会丢失这三类事件，恢复绑定后会自动补投。
+- 四类事件的 `mandatory` 均为 `true`（无绑定或队列缺失时消息被退回，不标记已发送）；`post_created` 绑定 Feed 队列，其余三类绑定通知队列。因此运行中删除对应队列绑定不会丢失事件，恢复绑定后会自动补投；缺失绑定期间待发送事件会占用 relay 队头。
 - 消费端兜底：`actor_id == receiver_id` 的事件直接 ack，不写通知；正常链路不会产生这类事件。
 - 投递是**至少一次**语义：标记前进程崩溃会导致重发，`status = 1` 只表示 RabbitMQ 已确认接收，不表示消费者已处理完成。幂等由 `notifications` 的主键保证。
 - 消费端在一次订阅内按 `notification.consumer.prefetch` 限制未确认消息数；订阅因连接或 channel 关闭而失效时不确认旧投递，由 broker 重新投递。
 - RabbitMQ 不可用时互动与关注接口仍返回成功，事件留在 `outbox_events` 等待投递，恢复后自动补投，不需要重启服务。
 - 发布顺序：新增事件类型不能与旧消费者并存。必须暂停入口流量、停止全部旧实例（HTTP、消费者与 relay）后再启动新实例；回滚版本也必须保留两类新事件的解码、消费、绑定与 `mandatory` 规则。
 - 已发送记录的保留与清理仍不在本次范围：`status = 1` 的行会持续累积，后续按 `sent_at` 定期物理清理，待发送记录不按时间清理。
+
+## 10. Feed 候选与读取
+
+本次不为 Feed 建表或新增迁移。Feed 业务数据的权威来源仍是 `follows`、`posts` 与 `users`；Redis 中只有最多 500 条候选 ID 与就绪标记，可从 MySQL 重建。
+
+- `post_created` 不再在 exchange 处丢弃：relay 以 `mandatory = true` 投递到独立队列 `gopulse.feed`，Feed 消费者按 `follows.idx_followee(followee_id, id)` 分页取粉丝并扇出到各粉丝的 Redis 收件箱。消费者不读帖子正文。
+- 收件箱懒重建查询当前用户关注关系内、`posts.status = 0` 且作者行存在的最新 500 条帖子：
+
+```sql
+SELECT p.id, p.created_at
+FROM follows f
+JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
+JOIN users u ON u.id = p.user_id
+WHERE f.follower_id = ?
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT 500
+```
+
+- 读取页面时按候选 ID 批量补全帖子与作者，并通过 `JOIN follows` 再校验当前关注关系，`JOIN users` 要求作者行存在，`posts.status = 0` 要求帖子未删除；不按 `users.status` 过滤，与帖子详情/列表保持一致。
+- 双键游标使用 `(posts.created_at 毫秒时间, posts.id)` 降序的排他上界；`created_at` 等于帖子雪花 ID 的毫秒时间，因此与 Redis member 的补零帖子 ID 排序一致。MySQL 降级分页先按当前关注关系与正常帖子确定最新 500 条候选窗口，再应用游标与 limit。
+- 历史 `post_created` 事件不回放；仍处于待发送状态的事件在 Feed 拓扑存在后会投递，已发送事件覆盖的帖子由首次读取或失效后的懒重建补齐。

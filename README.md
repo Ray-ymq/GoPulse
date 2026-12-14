@@ -26,7 +26,7 @@ GoPulse/
 │   ├── response/        # 统一响应与错误码
 │   ├── outbox/          # 事务内事件写入与消息信封（post_created、like_created、comment_created、follow_created）
 │   ├── relay/           # outbox relay：轮询待发事件并投递到 RabbitMQ
-│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；interaction：互动；notification：通知）
+│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；interaction：互动；notification：通知；feed：关注 Feed）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -116,6 +116,17 @@ make web-dev
 | `notification.consumer.db_timeout` | `5s` | 每条通知写入的超时 |
 | `notification.consumer.retry_backoff` | `1s` | 暂时错误的退避起点，至少 `100ms` |
 | `notification.consumer.max_retry_backoff` | `30s` | 暂时错误的退避上限，不小于起点 |
+| `feed.page.default_limit` | `20` | Feed 列表省略 `limit` 时的条数，至少为 `1` |
+| `feed.page.max_limit` | `50` | Feed 单页上限，不小于默认值且不超过 `100` |
+| `feed.read.timeout` | `10s` | Feed 读取总期限，覆盖就绪检查、重建、扫描、补全与降级；必须大于 `feed.rebuild.timeout` |
+| `feed.consumer.prefetch` | `10` | Feed 扇出消费者未确认消息上限，1～100 |
+| `feed.consumer.amqp_timeout` | `5s` | Feed 消费者订阅、确认、拒绝、nack 与关闭操作的超时 |
+| `feed.consumer.db_timeout` | `5s` | Feed 消费者每页粉丝查询的超时 |
+| `feed.consumer.redis_timeout` | `5s` | Feed 消费者每批 Redis 扇出脚本的超时 |
+| `feed.consumer.retry_backoff` | `1s` | Feed 消费者暂时错误的退避起点，至少 `100ms` |
+| `feed.consumer.max_retry_backoff` | `30s` | Feed 消费者暂时错误的退避上限，不小于起点 |
+| `feed.rebuild.lock_ttl` | `10s` | Feed 收件箱重建锁 TTL，不能小于 `feed.rebuild.timeout` |
+| `feed.rebuild.timeout` | `5s` | 一次 Feed 重建（快照查询与发布）的超时，必须大于 0 且小于 `feed.read.timeout` |
 
 ## 账号与鉴权
 
@@ -160,6 +171,7 @@ export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 | `GET` | `/api/v1/notifications/unread-count` | JWT + session + 账号状态 | 未读通知数 |
 | `POST` | `/api/v1/notifications/{notificationId}/read` | JWT + session + 账号状态 | 单条标记已读，幂等 |
 | `POST` | `/api/v1/notifications/read-all` | JWT + session + 账号状态 | 全部标记已读，幂等 |
+| `GET` | `/api/v1/feed` | JWT + session + 账号状态 | 当前用户的关注 Feed，双键游标分页 |
 
 ```bash
 # 注册
@@ -272,7 +284,7 @@ POST /api/v1/posts/{postId}/comments       ─ 单事务：INSERT comments + com
 ```
 
 - relay 每个 `relay.poll_interval` 取一批待发事件，只有**收到正向 publisher confirm 且消息未被退回**时才把事件标记为 `status = 1` 并写入 `sent_at`；否则保持 `status = 0` 等下一轮重试。
-- 按事件类型区分 `mandatory`：`follow_created`、`like_created`、`comment_created` 为 `true`（无路由时被退回，不标记已发送）；`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此**删除通知队列的绑定不会丢失关注、点赞与评论事件**。
+- 四类事件当前的 `Mandatory()` 都为 `true`：无路由或队列缺失时消息被退回、事件保持待发送，恢复拓扑后补投。`post_created` 绑定独立的 Feed 队列，其余三类绑定通知队列；因此**删除通知队列的三类绑定不会丢失关注、点赞与评论事件**，删除 Feed 绑定也不会丢失 `post_created`，但会阻塞 relay 队头直到恢复。
 - 通知队列同时绑定三类事件，事件类型决定通知类型：`follow_created` → `type = 3`，`like_created` → `type = 1`（写 `post_id`），`comment_created` → `type = 2`（写 `post_id` 与 `comment_id`）。
 - 投递是至少一次语义，消费端按通知 ID 幂等写入（`ON DUPLICATE KEY UPDATE id = id`）：重复投递不产生重复通知，也不会把已读改回未读。
 - 通知 ID 等于触发它的事件 ID，`created_at` 取事件时间，客户端可按 ID 稳定排序与去重。
@@ -303,7 +315,7 @@ curl -s -X POST http://localhost:8080/api/v1/notifications/read-all -H "Authoriz
 - 通知列表与帖子列表一致：按 ID 倒序、`id < cursor` 游标分页、默认 20 条上限 50、末页 `next_cursor` 为 `null`、空列表返回 `[]`。
 - 通知由异步链路投递，互动或关注成功后通常一秒内可见，但不与写请求同时完成；集成测试与验收脚本需要轮询等待。
 - 三类事件都会产生通知：`type = 1` 点赞、`type = 2` 评论、`type = 3` 关注；点赞与评论自己的帖子不产生通知。
-- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_interaction.sh`（点赞、收藏、评论与两类通知）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
+- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_interaction.sh`（点赞、收藏、评论与两类通知）、`scripts/e2e_feed.sh`（Feed 扇出、懒重建、双键分页、关注失效与 post_created 绑定）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
 
 ### 发布与回滚顺序
 
@@ -319,6 +331,41 @@ curl -s -X POST http://localhost:8080/api/v1/notifications/read-all -H "Authoriz
 
 产生新事件后，回滚版本也必须保留这两类事件的解码、消费、队列绑定与 `Mandatory` 规则；
 **不得直接恢复只支持 `follow_created` 的旧消费者与 relay**。兼容版本恢复前，保留待处理事件与队列数据。
+
+## Feed 流
+
+Feed 是当前用户的关注页：只返回当前关注的人发布的正常帖子，按 `(published_at_ms, post_id)` 倒序，
+使用双键游标分页。接口必须携带 `Authorization`，用户 ID 只来自鉴权上下文。
+
+```text
+发帖事务 ──> outbox_events(post_created) ──> relay（mandatory = true）
+                                                    ▼
+                                            gopulse.feed（独立队列）──> 扇出消费者
+                                                                              │
+                                                                              ▼
+                                                                    feed:{userId} ZSet（最多 500）
+
+GET /api/v1/feed ──> feed:ready 存在？ ──否──> feed:lock + MySQL 重建 ──> feed 与 feed:ready
+                          │
+                          └──是──> 双键扫描候选 ──> MySQL 当前关注关系/帖子状态过滤 ──> items + next_cursor
+```
+
+```bash
+# 读取关注 Feed；limit 默认 20、上限 50；next_cursor 原样回传
+curl -s http://localhost:8080/api/v1/feed -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/api/v1/feed?limit=2&cursor=$NEXT_CURSOR" -H "Authorization: Bearer $TOKEN"
+```
+
+- `post_created` 由独立队列 `gopulse.feed`（死信队列 `gopulse.feed.dlq`）消费，不进入通知队列、不产生通知；消费者按 `follows.idx_followee` 分批读取粉丝，对每个粉丝执行 Lua 脚本写入收件箱。重复投递按相同 score/member 幂等覆盖，裁剪到最多 500 条。
+- `feed:{userId}` 的 member 是 20 位补零帖子 ID，score 是 `published_at_ms`；候选按 `(score, member)` 降序排列，同一毫秒的多篇帖子按 ID 倒序。候选不等于可见结果，读取时仍以 MySQL 当前 `follows`、`posts.status = 0` 与作者行存在性为准，不按作者禁用状态过滤。
+- **两种 TTL**：`feed:{userId}` 在每次成功扇出或重建后重置为 7 天（整键空闲过期，读取不续期）；`feed:ready:{userId}` 只在重建发布时设置为固定 7 天，扇出与读取都不续期。因此失效后即使持续发帖，也不会无限推迟重新重建。
+- 读取只检查 `feed:ready`：标记不存在时，即使 `feed` 仍存在也视为未就绪。获取锁脚本确认收件箱未就绪后，原子获取锁并删除旧候选；随后按 MySQL 当前数据取最新 500 条候选重建，并合并获取锁后的并发扇出。旧的无效候选不会再挤掉重建快照中的历史帖子。空收件箱只保留 `feed:ready` 标记，在标记有效期内不会反复查库。
+- 关注与取关成功后会对关注者执行 best-effort 缓存失效（删除 `feed`、`feed:ready`、`feed:lock`，使旧重建无法发布）；取关即使失效失败也由读取时 MySQL 过滤立即生效。失效失败最迟在 `feed:ready` 到期后的首次成功读取恢复。
+- 读取总期限由 `feed.read.timeout`（默认 10 秒）控制，覆盖就绪检查、锁操作、重建、全部候选扫描/补全与降级分页，轮次或降级不会重置预算；重建另受 `feed.rebuild.timeout` 限制。共享 Redis 客户端已开启 `ContextTimeoutEnabled`，普通命令、Lua 与 pipeline 的 context 期限可以真正限制网络读写。
+- 双键 cursor 格式为 `<published_at_ms>:<post_id>`，两段都是不带符号/前导零的正十进制整数；它表示 `(published_at_ms, post_id)` 降序的排他上界。`next_cursor` 只基于本页最后一条可见帖子生成，且仅当候选窗口内还有可见候选时非空。响应里的 `created_at` 是不带毫秒的 RFC 3339，不能据此自行拼 cursor，必须原样回传 `next_cursor`。
+- 每个收件箱最多 500 条候选；过滤后可见数量可能少于 500，`next_cursor = null` 表示本候选窗口耗尽。翻页不是快照，关注变化、缓存过期或重建可能改变后续候选；客户端需要一致的一轮浏览时应从第一页重新读取。
+- 历史 `post_created` 事件不补投（旧 relay 已在无绑定时丢弃），首次读取、TTL 到期、Redis 重启或关注变化后的读取会通过 MySQL 懒重建补齐最近 500 条候选。
+- 旧版本回滚时 relay 会把 `post_created` 当作可丢弃；Feed 可重建，但期间的新帖事件不再有可靠路由保证，必须保留 `gopulse.feed` 队列与绑定，或将消费者一并回滚到兼容版本。
 
 ## 接口
 
@@ -428,4 +475,10 @@ go run ./cmd/migrate -action force -version 1
 - [x] 绑定缺失时点赞事件保持 `status=0`，恢复绑定后自动补投；重复投递不改变已有通知的 `is_read`
 - [x] outbox 写入失败时事务整体回滚，关系行与计数都没有残留；`tx.Commit()` 报错映射为 503
 - [x] 未携带 Token 的互动写请求返回 401，账号已禁用返回 403；鉴权或参数校验阶段拒绝的请求不写任何行
+- [x] Feed 声明独立队列 `gopulse.feed`、死信队列与 `post_created` 绑定；`post_created` 无绑定被退回且 outbox 保持 `status = 0`，恢复后补投
+- [x] `post_created` 扇出到粉丝收件箱，重复投递幂等、最多保留 500 条；只续期 `feed`，不创建或续期 `feed:ready`
+- [x] 未就绪收件箱经重建锁从 MySQL 恢复；空收件箱使用就绪标记；重建期间的并发扇出不被覆盖，失效后的旧重建不能发布
+- [x] 关注与取关失效关注者缓存；取关过滤立即生效；读取只返回当前关注关系内、`status = 0` 且作者行存在的帖子
+- [x] `GET /api/v1/feed` 鉴权、空列表 `[]`、末页 `next_cursor = null`、参数非法 400、依赖错误 503；双键游标同毫秒 tie 排序与跨页不重复
+- [x] Feed 读取总期限覆盖重建、扫描、补全与降级；共享 Redis 客户端启用 `ContextTimeoutEnabled` 并通过命令/Lua/pipeline 超时测试
 - [x] `make vet`、`make test`、`make build` 通过
