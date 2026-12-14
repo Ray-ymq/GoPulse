@@ -37,6 +37,10 @@ func newEngine(probers ...health.Prober) *gin.Engine {
 			MaxBodyBytes: 32768,
 			Page:         config.PostPageConfig{DefaultLimit: 20, MaxLimit: 50},
 		},
+		Interaction: config.InteractionConfig{
+			MaxBodyBytes: 16384,
+			Page:         config.InteractionPageConfig{DefaultLimit: 20, MaxLimit: 50},
+		},
 		Notification: config.NotificationConfig{
 			Page: config.NotificationPageConfig{DefaultLimit: 20, MaxLimit: 50},
 		},

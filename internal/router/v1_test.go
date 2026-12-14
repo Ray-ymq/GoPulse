@@ -43,6 +43,14 @@ func TestWriteRoutesRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
 		{http.MethodPut, "/api/v1/users/2/follow", ""},
 		{http.MethodDelete, "/api/v1/users/2/follow", ""},
+		{http.MethodPut, "/api/v1/posts/2/like", ""},
+		{http.MethodDelete, "/api/v1/posts/2/like", ""},
+		{http.MethodPut, "/api/v1/posts/2/collect", ""},
+		{http.MethodDelete, "/api/v1/posts/2/collect", ""},
+		{http.MethodPost, "/api/v1/posts/2/comments", `{"content":"hi"}`},
+		{http.MethodGet, "/api/v1/posts/2/interaction", ""},
+		{http.MethodGet, "/api/v1/users/me/likes", ""},
+		{http.MethodGet, "/api/v1/users/me/collects", ""},
 		{http.MethodGet, "/api/v1/notifications", ""},
 		{http.MethodGet, "/api/v1/notifications/unread-count", ""},
 		{http.MethodPost, "/api/v1/notifications/read-all", ""},
@@ -74,6 +82,21 @@ func TestCreatePostBodyLimitRunsBeforeAuth(t *testing.T) {
 	}
 }
 
+func TestCreateCommentBodyLimitRunsBeforeAuth(t *testing.T) {
+	engine := newEngine(fakeProber{name: "mysql"})
+
+	// 未登录但请求体超限：返回 413 而不是 401，说明请求体检查在鉴权之前。
+	body := `{"content":"` + strings.Repeat("a", 16384) + `"}`
+	recorder := doBody(engine, http.MethodPost, "/api/v1/posts/2/comments", body)
+
+	if recorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("状态码 = %d, want 413", recorder.Code)
+	}
+	if code := decodeCode(t, recorder); code != 41301 {
+		t.Errorf("code = %d, want 41301", code)
+	}
+}
+
 func TestReadRoutesValidatePathBeforeStore(t *testing.T) {
 	engine := newEngine(fakeProber{name: "mysql"})
 
@@ -82,6 +105,9 @@ func TestReadRoutesValidatePathBeforeStore(t *testing.T) {
 		"/api/v1/posts/abc",
 		"/api/v1/posts/0",
 		"/api/v1/posts/01",
+		"/api/v1/posts/abc/comments",
+		"/api/v1/posts/0/comments",
+		"/api/v1/posts/01/comments",
 		"/api/v1/users/abc/posts",
 		"/api/v1/users/0/posts",
 	}

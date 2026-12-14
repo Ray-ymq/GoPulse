@@ -100,6 +100,9 @@ func insertUser(t *testing.T, db *sql.DB, status uint8) int64 {
 	}
 	t.Cleanup(func() {
 		_, _ = db.Exec("DELETE FROM follows WHERE follower_id = ? OR followee_id = ?", id, id)
+		_, _ = db.Exec("DELETE FROM post_likes WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM post_collects WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM comments WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM posts WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM users WHERE id = ?", id)
 	})
@@ -141,14 +144,23 @@ func TestWriteRoutesRejectDisabledAccount(t *testing.T) {
 		t.Fatalf("写入 session 失败: %v", err)
 	}
 
+	target := strconv.FormatInt(targetID, 10)
 	cases := []struct {
 		method string
 		path   string
 		body   string
 	}{
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
-		{http.MethodPut, "/api/v1/users/" + strconv.FormatInt(targetID, 10) + "/follow", ""},
-		{http.MethodDelete, "/api/v1/users/" + strconv.FormatInt(targetID, 10) + "/follow", ""},
+		{http.MethodPut, "/api/v1/users/" + target + "/follow", ""},
+		{http.MethodDelete, "/api/v1/users/" + target + "/follow", ""},
+		{http.MethodPut, "/api/v1/posts/" + target + "/like", ""},
+		{http.MethodDelete, "/api/v1/posts/" + target + "/like", ""},
+		{http.MethodPut, "/api/v1/posts/" + target + "/collect", ""},
+		{http.MethodDelete, "/api/v1/posts/" + target + "/collect", ""},
+		{http.MethodPost, "/api/v1/posts/" + target + "/comments", `{"content":"hi"}`},
+		{http.MethodGet, "/api/v1/posts/" + target + "/interaction", ""},
+		{http.MethodGet, "/api/v1/users/me/likes", ""},
+		{http.MethodGet, "/api/v1/users/me/collects", ""},
 	}
 	for _, tc := range cases {
 		recorder, code := callWithToken(engine, tc.method, tc.path, token.Value, tc.body)
@@ -170,6 +182,15 @@ func TestWriteRoutesRejectDisabledAccount(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("禁用账号不应写入关注关系，实际 %d 行", count)
+	}
+	// 互动写接口同样在鉴权阶段被拒绝，不写关系、计数与评论。
+	for _, table := range []string{"post_likes", "post_collects", "comments"} {
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", disabledID).Scan(&count); err != nil {
+			t.Fatalf("统计 %s 失败: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("禁用账号不应写入 %s，实际 %d 行", table, count)
+		}
 	}
 }
 

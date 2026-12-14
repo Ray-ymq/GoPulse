@@ -6,6 +6,7 @@ import (
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
 	"gopulse/internal/modules/follow"
+	"gopulse/internal/modules/interaction"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/modules/user"
@@ -64,6 +65,12 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		Repo: follow.NewRepository(deps.DB),
 		IDs:  deps.IDs,
 	}))
+	// 互动模块：点赞、收藏、评论与互动列表。计数维护与事件写入都在其仓储事务内完成。
+	interactionHandler := interaction.NewHandler(interaction.NewService(interaction.Options{
+		Repo: interaction.NewRepository(deps.DB),
+		IDs:  deps.IDs,
+		Page: cfg.Interaction.Page,
+	}))
 
 	posts := v1.Group("/posts")
 	// 发帖先按 post.max_body_bytes 限制请求体，再进入鉴权：
@@ -76,10 +83,28 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	posts.GET("", postHandler.List)
 	posts.GET("/:postId", postHandler.Get)
 
+	// 互动写接口没有请求体，不接入 BodyLimit；评论与发帖一致，先限制请求体再鉴权。
+	auth := middleware.Authenticate(deps.Signer, deps.Sessions, repo)
+	posts.PUT("/:postId/like", auth, interactionHandler.Like)
+	posts.DELETE("/:postId/like", auth, interactionHandler.Unlike)
+	posts.PUT("/:postId/collect", auth, interactionHandler.Collect)
+	posts.DELETE("/:postId/collect", auth, interactionHandler.Uncollect)
+	posts.POST("/:postId/comments",
+		middleware.BodyLimit(cfg.Interaction.MaxBodyBytes),
+		auth,
+		interactionHandler.CreateComment,
+	)
+	// 评论列表公开；互动状态只返回当前用户自己的点赞与收藏。
+	posts.GET("/:postId/comments", interactionHandler.ListComments)
+	posts.GET("/:postId/interaction", auth, interactionHandler.State)
+
 	// 静态段 /me 与参数段 /:userId/posts 同级并存，Gin 优先匹配静态段。
 	users.GET("/:userId/posts", postHandler.ListByAuthor)
-	users.PUT("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Follow)
-	users.DELETE("/:userId/follow", middleware.Authenticate(deps.Signer, deps.Sessions, repo), followHandler.Unfollow)
+	users.PUT("/:userId/follow", auth, followHandler.Follow)
+	users.DELETE("/:userId/follow", auth, followHandler.Unfollow)
+	// 我赞过与我收藏的游标是关系 ID，与帖子列表的帖子 ID 游标不同。
+	users.GET("/me/likes", auth, interactionHandler.LikedPosts)
+	users.GET("/me/collects", auth, interactionHandler.CollectedPosts)
 
 	// 通知接口全部要求 JWT + session + 账号状态校验；接收者 ID 只来自鉴权上下文。
 	notificationHandler := notification.NewHandler(notification.NewService(notification.Options{
