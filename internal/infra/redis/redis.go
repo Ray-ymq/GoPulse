@@ -19,6 +19,9 @@ func Open(ctx context.Context, cfg config.RedisConfig) (*redis.Client, error) {
 		DialTimeout:  cfg.DialTimeout,
 		ReadTimeout:  cfg.DialTimeout,
 		WriteTimeout: cfg.DialTimeout,
+		// 让命令与 pipeline 的 context 截止时间限制网络读写；
+		// 仅传入 context 而不启用该选项时，阻塞读写仍要等 socket 超时。
+		ContextTimeoutEnabled: true,
 	})
 
 	pingCtx, cancel := context.WithTimeout(ctx, cfg.PingTimeout)
