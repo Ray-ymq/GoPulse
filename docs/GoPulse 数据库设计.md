@@ -200,7 +200,7 @@ CREATE TABLE outbox_events (
 
 ### 事件写入时机与事务边界
 
-业务行与事件行必须在同一个 `*sql.Tx` 内提交，任一语句失败都回滚；不能出现“业务行已写入但没有事件”或“事件已写入但业务行不存在”。事务内固定先写业务行、再写 outbox 行，各模块保持同一顺序，避免交叉持锁。
+业务行与事件行必须在同一个 `*sql.Tx` 内提交，任一语句失败都回滚；不能出现“业务行已写入但没有事件”或“事件已写入但业务行不存在”。事务内固定顺序为“业务行 → 计数行 → outbox 行 → 计数回读”，各模块保持同一顺序，避免交叉持锁。
 
 | 操作 | 同一事务内的写入 | 事件 |
 |---|---|---|
@@ -208,14 +208,41 @@ CREATE TABLE outbox_events (
 | 首次关注 | 校验 `users` → `INSERT follows` → `INSERT outbox_events` | `follow_created` |
 | 重复关注 | `INSERT follows` 触发 1062，确认目标关系存在后回滚 | 无 |
 | 取关 | 单条 `DELETE follows`，不需要显式事务 | 无 |
+| 首次点赞 | `INSERT post_likes` → `UPDATE posts.like_count+1` → `INSERT outbox_events` → `SELECT like_count ... FOR SHARE` | `like_created`（作者不是自己时） |
+| 重复点赞 | `INSERT` 触发 1062 → `FOR SHARE` 确认关系存在 → 当前读校验目标可见性并读取 `like_count` → 回滚 | 无 |
+| 取消点赞 | `DELETE post_likes` → 影响 1 行时 `UPDATE like_count-1` → `SELECT like_count ... FOR SHARE` | 无 |
+| 首次收藏 | `INSERT post_collects` → `UPDATE posts.collect_count+1` → `SELECT collect_count ... FOR SHARE` | 无 |
+| 重复收藏 | `INSERT` 触发 1062 → `FOR SHARE` 确认关系存在 → 当前读校验目标可见性并读取 `collect_count` → 回滚 | 无 |
+| 取消收藏 | `DELETE post_collects` → 影响 1 行时 `UPDATE collect_count-1` → `SELECT collect_count ... FOR SHARE` | 无 |
+| 发表评论 | `INSERT comments` → `UPDATE posts.comment_count+1` → `INSERT outbox_events` → `SELECT comment_count ... FOR SHARE` | `comment_created`（作者不是自己时） |
 
-- 事件 ID 单独生成雪花 ID，不复用帖子 ID 或关系 ID；该 ID 之后作为 MQ `message_id` 与 `notifications.id`，必须唯一且重投不变。
-- `payload` 中所有 ID 使用十进制字符串，不带前导零、不做 20 位补零；`published_at_ms` 是 JSON 数字，等于 `posts.created_at.UnixMilli()`，即帖子 ID 的毫秒时间。
+- 事件 ID 单独生成雪花 ID，不复用帖子 ID、关系 ID 或评论 ID；该 ID 之后作为 MQ `message_id` 与 `notifications.id`，必须唯一且重投不变。
+- `payload` 中所有 ID 使用十进制字符串，不带前导零、不做 20 位补零；`published_at_ms` 是 JSON 数字，等于 `posts.created_at.UnixMilli()`，即帖子 ID 的毫秒时间；`like_created` 与 `comment_created` 不需要 `published_at_ms`。
 - 写入时 `status = 0`、`sent_at = NULL`，`created_at` 与对应业务行的时间一致。
 - 事件由 `internal/outbox` 统一序列化与写入，业务模块只构造类型与 payload，不手写 outbox SQL。
 - `tx.Commit()` 返回错误时结果可能未知：数据库可能已提交，`Rollback()` 也无法撤销已提交的事务，不能据此认定业务行与事件未落库；接口对此返回 `503`。
 - 重复关注依赖 `uk_pair`：捕获 1062 后，在原事务中使用当前读确认目标关系存在，再回滚事务并返回成功，不产生重复事件。目标关系不存在时保留写入错误（例如主键冲突），接口返回 `503`。
 - 取关物理删除关系，基线没有 `follow_deleted` 事件类型，因此取关不写 outbox，已产生的通知也不撤回。
+
+#### 互动计数维护
+
+- `posts.like_count`、`comment_count`、`collect_count` 是互动计数的唯一权威来源：不引入 Redis 计数、分桶表或异步回写，关系行/评论行与计数在同一事务内修改。
+- 增加方向附带 `status = 0` 条件：目标帖子在事务内被软删除时影响 0 行，整个事务回滚并返回 `404`，不产生“已点赞但帖子已删除”的关系行。
+- 减少方向（取消点赞、取消收藏）只要求 `posts` 行存在，不校验 `status`：帖子被软删除后仍可取消，避免关系残留；语句附带 `like_count > 0` / `collect_count > 0` 守卫，避免 `INT UNSIGNED` 下溢报错。
+- 重复点赞、重复收藏与删除未命中关系的分支没有计数更新，必须用 `FOR SHARE` 当前读读取计数（重复 `PUT` 还须 `JOIN users` 与 `p.status = 0` 再次校验目标可见性），不能依赖普通 `SELECT` 的一致性快照。
+- 计数变化会触发 `posts.updated_at` 的 `ON UPDATE CURRENT_TIMESTAMP(3)`，因此点赞也会刷新 `updated_at`；客户端不能把 `updated_at` 解释为“正文被编辑”。
+- 人工改库导致计数与关系不一致时不做校正任务；守卫使下溢不写入，残留偏差接受，后续由数据修复脚本处理。
+
+#### 互动事件约定
+
+| type | 触发时机 | payload |
+|---|---|---|
+| `like_created` | 对**另一位用户**的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
+| `comment_created` | 对**另一位用户**的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
+
+- `receiver_id` 是帖子作者，`actor_id` 是互动发起人；两者相等时不写事件，因为通知没有接收对象。
+- 点赞自己的帖子、评论自己的帖子允许，但不写事件；收藏没有对应事件类型，收藏与取消收藏都不写 outbox。
+- 取消点赞不写事件（基线没有 `like_deleted`），已产生的通知不撤回；重新点赞视为新关系，写新事件与新通知。
 
 ## 9. 事件投递与通知消费
 
@@ -223,7 +250,7 @@ CREATE TABLE outbox_events (
 outbox_events (status = 0)
    ↓ relay：SELECT ... WHERE status = 0 ORDER BY id LIMIT relay.batch_size
 exchange gopulse.events (topic, durable)
-   ↓ routing key = follow_created
+   ↓ routing key = follow_created / like_created / comment_created
 queue gopulse.notifications (durable, 带死信参数)
    ↓ 正向 confirm 且未被退回 → UPDATE outbox_events SET status = 1, sent_at = ?
 consumer：INSERT notifications ... ON DUPLICATE KEY UPDATE id = id
@@ -239,8 +266,11 @@ queue gopulse.notifications.dlq
 | 消费写入 | 以事件 ID 为主键幂等插入，重复投递不改变已有行 |
 | 失败处理 | 暂时错误 nack 后重新入队并指数退避；不可重试的错误 reject 进死信队列 |
 
-- `mandatory` 按事件类型区分：`follow_created` 为 `true`（无绑定或队列缺失时消息被退回，不标记已发送），`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此运行中删除通知绑定不会丢失关注事件，恢复绑定后会自动补投。
+- 通知队列绑定三类事件：`follow_created` → `notifications.type = 3`，`like_created` → `1`（写 `post_id`），`comment_created` → `2`（写 `post_id` 与 `comment_id`）。绑定可增量声明，已有队列不需要删除重建。
+- `mandatory` 按事件类型区分：`follow_created`、`like_created`、`comment_created` 为 `true`（无绑定或队列缺失时消息被退回，不标记已发送），`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此运行中删除通知绑定不会丢失这三类事件，恢复绑定后会自动补投。
+- 消费端兜底：`actor_id == receiver_id` 的事件直接 ack，不写通知；正常链路不会产生这类事件。
 - 投递是**至少一次**语义：标记前进程崩溃会导致重发，`status = 1` 只表示 RabbitMQ 已确认接收，不表示消费者已处理完成。幂等由 `notifications` 的主键保证。
 - 消费端在一次订阅内按 `notification.consumer.prefetch` 限制未确认消息数；订阅因连接或 channel 关闭而失效时不确认旧投递，由 broker 重新投递。
-- RabbitMQ 不可用时关注接口仍返回成功，事件留在 `outbox_events` 等待投递，恢复后自动补投，不需要重启服务。
+- RabbitMQ 不可用时互动与关注接口仍返回成功，事件留在 `outbox_events` 等待投递，恢复后自动补投，不需要重启服务。
+- 发布顺序：新增事件类型不能与旧消费者并存。必须暂停入口流量、停止全部旧实例（HTTP、消费者与 relay）后再启动新实例；回滚版本也必须保留两类新事件的解码、消费、绑定与 `mandatory` 规则。
 - 已发送记录的保留与清理仍不在本次范围：`status = 1` 的行会持续累积，后续按 `sent_at` 定期物理清理，待发送记录不按时间清理。

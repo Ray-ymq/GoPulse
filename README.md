@@ -24,9 +24,9 @@ GoPulse/
 │   ├── router/          # 路由注册
 │   ├── middleware/      # 请求 ID、访问日志、异常恢复、请求体限制、限流、鉴权
 │   ├── response/        # 统一响应与错误码
-│   ├── outbox/          # 事务内事件写入与消息信封（post_created、follow_created）
+│   ├── outbox/          # 事务内事件写入与消息信封（post_created、like_created、comment_created、follow_created）
 │   ├── relay/           # outbox relay：轮询待发事件并投递到 RabbitMQ
-│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；notification：通知）
+│   └── modules/         # 业务模块（user：账号；post：帖子；follow：关注；interaction：互动；notification：通知）
 ├── configs/             # 配置示例
 ├── migrations/          # 数据库迁移
 ├── api/openapi.yaml     # 接口定义
@@ -101,6 +101,9 @@ make web-dev
 | `post.max_body_bytes` | `32768` | 发帖请求体上限（32 KiB），只用于 `POST /posts` |
 | `post.page.default_limit` | `20` | 帖子列表省略 `limit` 时的条数，至少为 `1` |
 | `post.page.max_limit` | `50` | 帖子列表单页条数上限，不小于默认值且不超过 `100` |
+| `interaction.max_body_bytes` | `16384` | 发表评论请求体上限（16 KiB），只用于 `POST /posts/{postId}/comments` |
+| `interaction.page.default_limit` | `20` | 评论列表、我赞过与我收藏省略 `limit` 时的条数，至少为 `1` |
+| `interaction.page.max_limit` | `50` | 互动列表单页条数上限，不小于默认值且不超过 `100` |
 | `relay.poll_interval` | `1s` | relay 空闲轮询间隔，也是失败退避起点，至少 `100ms` |
 | `relay.max_backoff` | `30s` | relay 连续失败的退避上限，不小于 `poll_interval` |
 | `relay.batch_size` | `100` | 单批事件数，1～1000 |
@@ -144,6 +147,15 @@ export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
 | `GET` | `/api/v1/users/{userId}/posts` | 无 | 某人的帖子列表 |
 | `PUT` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 关注，幂等 |
 | `DELETE` | `/api/v1/users/{userId}/follow` | JWT + session + 账号状态 | 取关，幂等 |
+| `PUT` | `/api/v1/posts/{postId}/like` | JWT + session + 账号状态 | 点赞，幂等 |
+| `DELETE` | `/api/v1/posts/{postId}/like` | JWT + session + 账号状态 | 取消点赞，幂等 |
+| `PUT` | `/api/v1/posts/{postId}/collect` | JWT + session + 账号状态 | 收藏，幂等 |
+| `DELETE` | `/api/v1/posts/{postId}/collect` | JWT + session + 账号状态 | 取消收藏，幂等 |
+| `POST` | `/api/v1/posts/{postId}/comments` | JWT + session + 账号状态 | 发表评论，不幂等 |
+| `GET` | `/api/v1/posts/{postId}/comments` | 无 | 评论列表，正序游标分页 |
+| `GET` | `/api/v1/posts/{postId}/interaction` | JWT + session + 账号状态 | 当前用户对该帖的点赞与收藏状态 |
+| `GET` | `/api/v1/users/me/likes` | JWT + session + 账号状态 | 我赞过的帖子，倒序游标分页 |
+| `GET` | `/api/v1/users/me/collects` | JWT + session + 账号状态 | 我收藏的帖子，倒序游标分页 |
 | `GET` | `/api/v1/notifications` | JWT + session + 账号状态 | 通知列表，游标分页 |
 | `GET` | `/api/v1/notifications/unread-count` | JWT + session + 账号状态 | 未读通知数 |
 | `POST` | `/api/v1/notifications/{notificationId}/read` | JWT + session + 账号状态 | 单条标记已读，幂等 |
@@ -198,27 +210,76 @@ curl -s -X DELETE http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Author
   未收到成功响应时重试可能创建重复帖子。
 - 关注自己返回 `400`；关注不存在或已禁用的用户返回 `404`；取关不校验目标状态。
 
+## 点赞、收藏与评论
+
+```bash
+# 点赞与取消点赞：都幂等，重复调用返回 200
+curl -s -X PUT http://localhost:8080/api/v1/posts/$POST_ID/like -H "Authorization: Bearer $TOKEN"
+curl -s -X DELETE http://localhost:8080/api/v1/posts/$POST_ID/like -H "Authorization: Bearer $TOKEN"
+
+# 收藏与取消收藏：同样幂等，但不产生通知
+curl -s -X PUT http://localhost:8080/api/v1/posts/$POST_ID/collect -H "Authorization: Bearer $TOKEN"
+curl -s -X DELETE http://localhost:8080/api/v1/posts/$POST_ID/collect -H "Authorization: Bearer $TOKEN"
+
+# 发表评论：正文去除首尾空白后 1～1000 码点，请求体上限 16 KiB
+curl -s -X POST http://localhost:8080/api/v1/posts/$POST_ID/comments \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"content":"写得很清楚，学到了"}'
+
+# 评论列表（公开，按评论 ID 正序）、当前用户的互动状态
+curl -s "http://localhost:8080/api/v1/posts/$POST_ID/comments?limit=20"
+curl -s http://localhost:8080/api/v1/posts/$POST_ID/interaction -H "Authorization: Bearer $TOKEN"
+
+# 我赞过、我收藏（按关系 ID 倒序，元素结构与 GET /posts 一致）
+curl -s 'http://localhost:8080/api/v1/users/me/likes?limit=20' -H "Authorization: Bearer $TOKEN"
+curl -s 'http://localhost:8080/api/v1/users/me/collects?limit=20' -H "Authorization: Bearer $TOKEN"
+```
+
+- `posts` 的三个计数列是互动计数的唯一权威来源。关系行/评论行、计数与事件在同一事务内提交，
+  不会出现「关系已写入但计数未变」或相反；返回的计数取事务内 `FOR SHARE` 当前读的值。
+- 目标帖子必须存在、`status = 0` 且作者行存在，否则 `404`，不区分「不存在」「已删除」「作者缺失」；
+  作者被禁用不影响其帖子的可互动性。取消点赞与取消收藏只要求 `posts` 行存在，
+  帖子被软删除后仍可取消，避免关系残留。
+- 点赞与收藏幂等：重复请求一律 `200`，不返回 `409`，计数不变；并发重复点赞由
+  `uk_user_post` 裁决，只有一个事务写入关系与事件。减少计数附带 `> 0` 守卫，不会因 `INT UNSIGNED` 下溢。
+- 点赞与评论自己的帖子允许，但不写事件、不产生通知。收藏没有对应事件类型，任何分支都不写 outbox。
+- 计数变化会刷新 `posts.updated_at`，客户端不能把 `updated_at` 解释为「正文被编辑」。
+- 发表评论不幂等：重复提交会创建两条评论与两条通知；提交报错返回 `503` 时结果可能未知，
+  请先确认再重试。
+- 评论列表按评论 ID 正序（`c.id > cursor`），我赞过/我收藏按关系 ID 倒序（`l.id < cursor`），
+  默认 20 条、上限 50，`next_cursor` 末页为 `null`，空列表返回 `[]`。
+- 雪花 ID 在事务提交前生成，因此并发提交下按 ID 翻页可能漏读晚提交的较小 ID。
+  **刷新评论列表时必须省略 `cursor`，从第一页沿 `next_cursor` 重新遍历至 `null`，
+  按评论 `id` 合并结果**；只刷新第一页或继续使用旧游标都不能保证补齐。
+  `next_cursor = null` 只表示本次查询未发现更多评论，不表示此后没有新提交。
+- 评论接口先做请求体大小检查再鉴权：未登录且请求体超限同样返回 `413`。
+
+
 ## 通知与异步链路
 
-关注通知不走同步写库，而是「事务内写 outbox → relay 投递 → 消费者落库」：
+通知不走同步写库，而是「事务内写 outbox → relay 投递 → 消费者落库」：
 
 ```text
-PUT /api/v1/users/{userId}/follow
-  └─ 单事务：INSERT follows + INSERT outbox_events(follow_created)
+PUT /api/v1/users/{userId}/follow          ─ 单事务：INSERT follows + outbox_events(follow_created)
+PUT /api/v1/posts/{postId}/like            ─ 单事务：INSERT post_likes + like_count+1 + outbox_events(like_created)
+POST /api/v1/posts/{postId}/comments       ─ 单事务：INSERT comments + comment_count+1 + outbox_events(comment_created)
         ↓ relay 按 id 升序轮询 status = 0
-     gopulse.events (topic, durable) ──follow_created──▶ gopulse.notifications
-                                                              ↓ 消费者幂等写入
-                                                        notifications
-                                                              ↓ 永久错误
-                                                        gopulse.notifications.dlq
+     gopulse.events (topic, durable) ──follow_created / like_created / comment_created──▶ gopulse.notifications
+                                                                                              ↓ 消费者幂等写入
+                                                                                        notifications
+                                                                                              ↓ 永久错误
+                                                                                        gopulse.notifications.dlq
 ```
 
 - relay 每个 `relay.poll_interval` 取一批待发事件，只有**收到正向 publisher confirm 且消息未被退回**时才把事件标记为 `status = 1` 并写入 `sent_at`；否则保持 `status = 0` 等下一轮重试。
-- 按事件类型区分 `mandatory`：`follow_created` 为 `true`（无路由时被退回，不标记已发送）；`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此**删除通知队列的绑定不会丢失关注事件**。
+- 按事件类型区分 `mandatory`：`follow_created`、`like_created`、`comment_created` 为 `true`（无路由时被退回，不标记已发送）；`post_created` 为 `false`（没有绑定就静默丢弃，仍标记已发送）。因此**删除通知队列的绑定不会丢失关注、点赞与评论事件**。
+- 通知队列同时绑定三类事件，事件类型决定通知类型：`follow_created` → `type = 3`，`like_created` → `type = 1`（写 `post_id`），`comment_created` → `type = 2`（写 `post_id` 与 `comment_id`）。
 - 投递是至少一次语义，消费端按通知 ID 幂等写入（`ON DUPLICATE KEY UPDATE id = id`）：重复投递不产生重复通知，也不会把已读改回未读。
 - 通知 ID 等于触发它的事件 ID，`created_at` 取事件时间，客户端可按 ID 稳定排序与去重。
 - 暂时错误（数据库超时等）nack 后重新入队并指数退避；消息无法解析或 payload 非法时直接拒绝进入死信队列，不阻塞后续消息。
-- RabbitMQ 不可用时关注请求仍然成功（事件留在 outbox），relay 在连接恢复后自动补投，**不需要重启服务**；此时 `unread-count` 会暂时偏低。
+- 消费端兜底：`actor_id == receiver_id` 的事件直接 ack，不写通知；正常链路不会产生这类事件。
+- 取消点赞不撤回通知，重新点赞会产生新事件与新通知；同一用户反复点赞会产生多条通知。
+- RabbitMQ 不可用时互动请求仍然成功（事件留在 outbox），relay 在连接恢复后自动补投，**不需要重启服务**；此时 `unread-count` 会暂时偏低。
 - relay 与消费者在 HTTP 端口监听成功后启动，退出时先停 worker 再释放 MySQL/Redis/RabbitMQ，全部步骤共用 `app.shutdown_timeout`。
 
 ```bash
@@ -226,6 +287,11 @@ PUT /api/v1/users/{userId}/follow
 curl -s -X PUT http://localhost:8080/api/v1/users/$OTHER_ID/follow -H "Authorization: Bearer $TOKEN"
 curl -s http://localhost:8080/api/v1/notifications -H "Authorization: Bearer $TOKEN"
 curl -s 'http://localhost:8080/api/v1/notifications?limit=10&cursor='$NEXT_CURSOR -H "Authorization: Bearer $TOKEN"
+
+# 点赞、评论别人的帖子后，作者会收到 type = 1 / 2 的通知
+curl -s -X PUT http://localhost:8080/api/v1/posts/$OTHER_POST_ID/like -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://localhost:8080/api/v1/posts/$OTHER_POST_ID/comments \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"content":"学到了"}'
 
 # 未读数、单条已读、全部已读（都幂等）
 curl -s http://localhost:8080/api/v1/notifications/unread-count -H "Authorization: Bearer $TOKEN"
@@ -235,9 +301,24 @@ curl -s -X POST http://localhost:8080/api/v1/notifications/read-all -H "Authoriz
 
 - 接收者 ID 只来自鉴权上下文：只能读取和标记自己的通知，别人的通知返回 `404`，不区分「不存在」与「无权访问」。
 - 通知列表与帖子列表一致：按 ID 倒序、`id < cursor` 游标分页、默认 20 条上限 50、末页 `next_cursor` 为 `null`、空列表返回 `[]`。
-- 通知由异步链路投递，关注成功后通常一秒内可见，但不与关注请求同时完成；集成测试与验收脚本需要轮询等待。
-- 目前只有关注会产生通知（`type = 3`），`type = 1`（点赞）与 `type = 2`（评论）为后续互动功能预留。
-- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
+- 通知由异步链路投递，互动或关注成功后通常一秒内可见，但不与写请求同时完成；集成测试与验收脚本需要轮询等待。
+- 三类事件都会产生通知：`type = 1` 点赞、`type = 2` 评论、`type = 3` 关注；点赞与评论自己的帖子不产生通知。
+- 端到端验收脚本：`scripts/e2e_notification.sh`（完整链路与四个接口）、`scripts/e2e_interaction.sh`（点赞、收藏、评论与两类通知）、`scripts/e2e_resilience.sh`（运行中删除绑定、RabbitMQ 停机后恢复），需要运行中的后端与 Docker 中间件。
+
+### 发布与回滚顺序
+
+互动功能引入了 `like_created`、`comment_created` 两类新事件。旧消费者会把它们视为未知类型并送入 DLQ，
+旧 relay 也不会为这两类事件启用 `Mandatory`，因此**不能新旧版本并存滚动发布**，采用停机替换：
+
+1. 暂停入口流量，向全部旧实例发送停止信号，等待它们完成请求处理并退出；确认所有旧消费者与 relay 已停止，
+   保留原有队列、绑定、DLQ 与 outbox 数据。
+2. 启动新实例。启动顺序不变：先同步声明拓扑（新增两条 `QueueBind`），再启动 worker 与 HTTP 服务。
+   已有队列可增量绑定新事件类型，不需要删除重建。
+3. 恢复入口流量，分别对别人的帖子执行一次点赞与评论，确认事件经 relay 生成对应通知，
+   并检查 DLQ 是否出现新增事件类型的消息。
+
+产生新事件后，回滚版本也必须保留这两类事件的解码、消费、队列绑定与 `Mandatory` 规则；
+**不得直接恢复只支持 `follow_created` 的旧消费者与 relay**。兼容版本恢复前，保留待处理事件与队列数据。
 
 ## 接口
 
@@ -333,4 +414,18 @@ go run ./cmd/migrate -action force -version 1
 - [x] 停止 RabbitMQ 后关注：事件保持待发送，恢复后自动投递并生成通知，无需重启服务
 - [x] 消费者按事件 ID 幂等写入，重复投递不产生重复通知、不重置已读状态
 - [x] 通知列表、未读数、单条已读、全部已读可用；别人的通知返回 404
+- [x] 首次点赞写入关系、`like_count + 1` 与同事务的 `like_created` 事件；重复点赞与并发重复点赞只产生一条关系、一次计数增加与一个事件
+- [x] 取消点赞删除关系并返回 `liked=false`，重复取消与计数为 0 时不下溢；帖子软删除后仍可取消
+- [x] 点赞、收藏、评论的目标帖子不存在、已删除或作者行缺失时返回 404；`DELETE` 在 `posts` 行不存在时返回 404
+- [x] 收藏写入关系与计数且从不写事件；重复收藏与取消收藏幂等
+- [x] 重复点赞、重复收藏与删除未命中关系的分支都通过 `FOR SHARE` 当前读取得计数，旧快照下也不返回旧值
+- [x] 发表评论写入 `comments`（`status=0`、`created_at` 等于评论 ID 的毫秒时间）、`comment_count + 1` 与 `comment_created` 事件；评论自己的帖子不写事件
+- [x] 评论正文 1 与 1000 码点通过，1001 码点、全空白、含 NUL 返回 400；默认 16384 字节下 1000 个转义 emoji 通过，超限返回 413 且不访问 MySQL
+- [x] 评论列表按 ID 正序、只返回 `status=0`；沿游标续读不重复，晚提交的较小 ID 需从第一页完整重读补齐
+- [x] 我赞过与我收藏按关系 ID 倒序返回帖子对象，游标为关系 ID，帖子软删除后消失
+- [x] 互动状态接口返回当前用户的 `liked` 与 `collected`，帖子不可见时返回 404
+- [x] 点赞与评论事件经 relay 投递后生成 `type = 1` / `2` 的通知，`post_id` 与 `comment_id` 正确；取消点赞不撤回通知
+- [x] 绑定缺失时点赞事件保持 `status=0`，恢复绑定后自动补投；重复投递不改变已有通知的 `is_read`
+- [x] outbox 写入失败时事务整体回滚，关系行与计数都没有残留；`tx.Commit()` 报错映射为 503
+- [x] 未携带 Token 的互动写请求返回 401，账号已禁用返回 403；鉴权或参数校验阶段拒绝的请求不写任何行
 - [x] `make vet`、`make test`、`make build` 通过
