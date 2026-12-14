@@ -20,6 +20,10 @@ type Type string
 const (
 	// TypePostCreated 表示帖子创建。payload 不携带正文，消费方按 post_id 回查。
 	TypePostCreated Type = "post_created"
+	// TypeLikeCreated 表示对另一位用户的帖子新增点赞，重复点赞与取消点赞都不写入。
+	TypeLikeCreated Type = "like_created"
+	// TypeCommentCreated 表示对另一位用户的帖子新增评论。
+	TypeCommentCreated Type = "comment_created"
 	// TypeFollowCreated 表示新增关注关系，仅在首次关注时写入。
 	TypeFollowCreated Type = "follow_created"
 )
@@ -49,6 +53,21 @@ type FollowCreated struct {
 	ReceiverID string `json:"receiver_id"`
 }
 
+// LikeCreated 是 like_created 事件的 payload。ReceiverID 是帖子作者。
+type LikeCreated struct {
+	PostID     string `json:"post_id"`
+	ActorID    string `json:"actor_id"`
+	ReceiverID string `json:"receiver_id"`
+}
+
+// CommentCreated 是 comment_created 事件的 payload。ReceiverID 是帖子作者。
+type CommentCreated struct {
+	PostID     string `json:"post_id"`
+	CommentID  string `json:"comment_id"`
+	ActorID    string `json:"actor_id"`
+	ReceiverID string `json:"receiver_id"`
+}
+
 // NewPostCreated 构造 post_created 的 payload。
 // publishedAtMS 必须等于帖子 created_at 的毫秒值，即帖子 ID 的毫秒时间。
 func NewPostCreated(postID, actorID, publishedAtMS int64) PostCreated {
@@ -62,6 +81,25 @@ func NewPostCreated(postID, actorID, publishedAtMS int64) PostCreated {
 // NewFollowCreated 构造 follow_created 的 payload。
 func NewFollowCreated(actorID, receiverID int64) FollowCreated {
 	return FollowCreated{
+		ActorID:    FormatID(actorID),
+		ReceiverID: FormatID(receiverID),
+	}
+}
+
+// NewLikeCreated 构造 like_created 的 payload。receiverID 是帖子作者。
+func NewLikeCreated(postID, actorID, receiverID int64) LikeCreated {
+	return LikeCreated{
+		PostID:     FormatID(postID),
+		ActorID:    FormatID(actorID),
+		ReceiverID: FormatID(receiverID),
+	}
+}
+
+// NewCommentCreated 构造 comment_created 的 payload。receiverID 是帖子作者。
+func NewCommentCreated(postID, commentID, actorID, receiverID int64) CommentCreated {
+	return CommentCreated{
+		PostID:     FormatID(postID),
+		CommentID:  FormatID(commentID),
 		ActorID:    FormatID(actorID),
 		ReceiverID: FormatID(receiverID),
 	}

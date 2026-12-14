@@ -131,13 +131,8 @@ func validatePayloadObject(payload json.RawMessage) error {
 // 未知字段、缺失字段与非正整数 ID 都返回错误。
 func DecodeFollowCreated(payload json.RawMessage) (FollowCreated, error) {
 	var p FollowCreated
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&p); err != nil {
+	if err := decodePayload(payload, &p); err != nil {
 		return FollowCreated{}, fmt.Errorf("解码 follow_created payload: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return FollowCreated{}, errors.New("payload 只能包含一个 JSON 对象")
 	}
 	if _, err := ParseID(p.ActorID); err != nil {
 		return FollowCreated{}, fmt.Errorf("payload actor_id 非法: %w", err)
@@ -146,6 +141,60 @@ func DecodeFollowCreated(payload json.RawMessage) (FollowCreated, error) {
 		return FollowCreated{}, fmt.Errorf("payload receiver_id 非法: %w", err)
 	}
 	return p, nil
+}
+
+// DecodeLikeCreated 解码并校验 like_created 的 payload。
+// 未知字段、缺失字段与非正整数 ID 都返回错误。
+func DecodeLikeCreated(payload json.RawMessage) (LikeCreated, error) {
+	var p LikeCreated
+	if err := decodePayload(payload, &p); err != nil {
+		return LikeCreated{}, fmt.Errorf("解码 like_created payload: %w", err)
+	}
+	if _, err := ParseID(p.PostID); err != nil {
+		return LikeCreated{}, fmt.Errorf("payload post_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.ActorID); err != nil {
+		return LikeCreated{}, fmt.Errorf("payload actor_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.ReceiverID); err != nil {
+		return LikeCreated{}, fmt.Errorf("payload receiver_id 非法: %w", err)
+	}
+	return p, nil
+}
+
+// DecodeCommentCreated 解码并校验 comment_created 的 payload。
+// 未知字段、缺失字段与非正整数 ID 都返回错误。
+func DecodeCommentCreated(payload json.RawMessage) (CommentCreated, error) {
+	var p CommentCreated
+	if err := decodePayload(payload, &p); err != nil {
+		return CommentCreated{}, fmt.Errorf("解码 comment_created payload: %w", err)
+	}
+	if _, err := ParseID(p.PostID); err != nil {
+		return CommentCreated{}, fmt.Errorf("payload post_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.CommentID); err != nil {
+		return CommentCreated{}, fmt.Errorf("payload comment_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.ActorID); err != nil {
+		return CommentCreated{}, fmt.Errorf("payload actor_id 非法: %w", err)
+	}
+	if _, err := ParseID(p.ReceiverID); err != nil {
+		return CommentCreated{}, fmt.Errorf("payload receiver_id 非法: %w", err)
+	}
+	return p, nil
+}
+
+// decodePayload 把 payload 解码到一个 JSON 对象，拒绝未知字段与尾随内容。
+func decodePayload(payload json.RawMessage, dst any) error {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("payload 只能包含一个 JSON 对象")
+	}
+	return nil
 }
 
 // ParseID 只接受正十进制整数，不接受符号、空白与前导零，超出 int64 范围同样报错。
@@ -168,8 +217,13 @@ func ParseID(raw string) (int64, error) {
 
 // Mandatory 决定该类型事件发布时是否要求 broker 在无法路由时退回。
 //
-// follow_created 有消费队列，无路由说明拓扑缺失，必须退回并保持待发送；
-// post_created 当前没有队列绑定，按设计在 exchange 处丢弃。
+// follow_created、like_created 与 comment_created 都有消费队列，无路由说明拓扑缺失，
+// 必须退回并保持待发送；post_created 当前没有队列绑定，按设计在 exchange 处丢弃。
 func (t Type) Mandatory() bool {
-	return t == TypeFollowCreated
+	switch t {
+	case TypeFollowCreated, TypeLikeCreated, TypeCommentCreated:
+		return true
+	default:
+		return false
+	}
 }

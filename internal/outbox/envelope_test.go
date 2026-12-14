@@ -172,6 +172,82 @@ func TestDecodeFollowCreated(t *testing.T) {
 	}
 }
 
+func TestDecodeLikeCreated(t *testing.T) {
+	payload, err := DecodeLikeCreated(json.RawMessage(`{"post_id":"10","actor_id":"1","receiver_id":"2"}`))
+	if err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if payload.PostID != "10" || payload.ActorID != "1" || payload.ReceiverID != "2" {
+		t.Errorf("payload = %+v", payload)
+	}
+
+	invalid := []string{
+		`{}`,
+		`{"post_id":"10","actor_id":"1"}`,
+		`{"actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"0","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","actor_id":"01","receiver_id":"2"}`,
+		`{"post_id":"10","actor_id":"1","receiver_id":"-2"}`,
+		`{"post_id":10,"actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","actor_id":"1","receiver_id":"2","extra":true}`,
+		`{"post_id":"10","actor_id":"1","receiver_id":"2"}{}`,
+		`[]`,
+	}
+	for _, raw := range invalid {
+		if _, err := DecodeLikeCreated(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s 应被拒绝", raw)
+		}
+	}
+}
+
+func TestDecodeCommentCreated(t *testing.T) {
+	payload, err := DecodeCommentCreated(
+		json.RawMessage(`{"post_id":"10","comment_id":"11","actor_id":"1","receiver_id":"2"}`),
+	)
+	if err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if payload.PostID != "10" || payload.CommentID != "11" || payload.ActorID != "1" || payload.ReceiverID != "2" {
+		t.Errorf("payload = %+v", payload)
+	}
+
+	invalid := []string{
+		`{}`,
+		`{"post_id":"10","comment_id":"11","actor_id":"1"}`,
+		`{"post_id":"10","comment_id":"0","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"11","actor_id":"1","receiver_id":"02"}`,
+		`{"comment_id":"11","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"11","actor_id":"1","receiver_id":"2","extra":true}`,
+		`null`,
+	}
+	for _, raw := range invalid {
+		if _, err := DecodeCommentCreated(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s 应被拒绝", raw)
+		}
+	}
+}
+
+// TestPayloadConstructorsFormatIDs 确认 payload 中的 ID 是不带前导零的十进制字符串。
+func TestPayloadConstructorsFormatIDs(t *testing.T) {
+	like := NewLikeCreated(10, 1, 2)
+	if like.PostID != "10" || like.ActorID != "1" || like.ReceiverID != "2" {
+		t.Errorf("like_created payload = %+v", like)
+	}
+	comment := NewCommentCreated(10, 11, 1, 2)
+	if comment.PostID != "10" || comment.CommentID != "11" ||
+		comment.ActorID != "1" || comment.ReceiverID != "2" {
+		t.Errorf("comment_created payload = %+v", comment)
+	}
+
+	body, err := json.Marshal(comment)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	if _, err := DecodeCommentCreated(body); err != nil {
+		t.Fatalf("构造函数产出的 payload 应可解码: %v", err)
+	}
+}
+
 func TestParseID(t *testing.T) {
 	valid := map[string]int64{
 		"1":                   1,
@@ -195,6 +271,12 @@ func TestParseID(t *testing.T) {
 func TestTypeMandatory(t *testing.T) {
 	if !TypeFollowCreated.Mandatory() {
 		t.Error("follow_created 必须要求 broker 退回无路由消息")
+	}
+	if !TypeLikeCreated.Mandatory() {
+		t.Error("like_created 有消费队列，必须要求退回无路由消息")
+	}
+	if !TypeCommentCreated.Mandatory() {
+		t.Error("comment_created 有消费队列，必须要求退回无路由消息")
 	}
 	if TypePostCreated.Mandatory() {
 		t.Error("post_created 当前没有队列绑定，不应要求退回")
