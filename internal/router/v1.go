@@ -7,6 +7,7 @@ import (
 	"gopulse/internal/middleware"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/follow"
+	"gopulse/internal/modules/hot"
 	"gopulse/internal/modules/interaction"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
@@ -111,6 +112,32 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	// 我赞过与我收藏的游标是关系 ID，与帖子列表的帖子 ID 游标不同。
 	users.GET("/me/likes", auth, interactionHandler.LikedPosts)
 	users.GET("/me/collects", auth, interactionHandler.CollectedPosts)
+
+	// 热榜接口公开读取；定时物化 worker 在 server 中启动，读 miss 时由 service 回源。
+	hotRepo := hot.NewRepository(deps.DB, hot.ScoreConfig{
+		LikeWeight:     cfg.Hot.Score.LikeWeight,
+		CommentWeight:  cfg.Hot.Score.CommentWeight,
+		CollectWeight:  cfg.Hot.Score.CollectWeight,
+		SmoothingHours: cfg.Hot.Score.SmoothingHours,
+		Exponent:       cfg.Hot.Score.Exponent,
+	})
+	hotCache := hot.NewCache(deps.Redis, cfg.Hot.RankTTL, cfg.Hot.Materialize.LockTTL)
+	hotCache.SetLogger(deps.Logger)
+	hotBuilder := hot.NewBuilder(hot.BuilderOptions{
+		Store:  hotRepo,
+		Cache:  hotCache,
+		Logger: deps.Logger,
+	})
+	hotHandler := hot.NewHandler(hot.NewService(hot.Options{
+		Repo:               hotRepo,
+		Cache:              hotCache,
+		Builder:            hotBuilder,
+		Page:               cfg.Hot.Page,
+		ReadTimeout:        cfg.Hot.Read.Timeout,
+		MaterializeTimeout: cfg.Hot.Materialize.Timeout,
+		Logger:             deps.Logger,
+	}))
+	v1.GET("/hot", hotHandler.List)
 
 	// 通知接口全部要求 JWT + session + 账号状态校验；接收者 ID 只来自鉴权上下文。
 	notificationHandler := notification.NewHandler(notification.NewService(notification.Options{

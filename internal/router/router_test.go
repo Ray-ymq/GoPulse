@@ -44,6 +44,20 @@ func newEngine(probers ...health.Prober) *gin.Engine {
 		Notification: config.NotificationConfig{
 			Page: config.NotificationPageConfig{DefaultLimit: 20, MaxLimit: 50},
 		},
+		Hot: config.HotConfig{
+			Page: config.HotPageConfig{DefaultLimit: 20, MaxLimit: 50},
+			Read: config.HotReadConfig{Timeout: 10 * time.Second},
+			Materialize: config.HotMaterializeConfig{
+				Interval: 5 * time.Minute,
+				Timeout:  5 * time.Second,
+				LockTTL:  10 * time.Second,
+			},
+			RankTTL: 30 * time.Minute,
+			Score: config.HotScoreConfig{
+				LikeWeight: 1, CommentWeight: 3, CollectWeight: 2,
+				SmoothingHours: 2, Exponent: 1.2,
+			},
+		},
 		Feed: config.FeedConfig{
 			Page: config.FeedPageConfig{DefaultLimit: 20, MaxLimit: 50},
 			Read: config.FeedReadConfig{Timeout: 10 * time.Second},

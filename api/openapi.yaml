@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.6.0
+  version: 0.7.0
   description: |
-    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动、通知与 Feed 接口，
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动、热榜、通知与 Feed 接口，
     业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
   contact:
     name: GoPulse
@@ -29,6 +29,8 @@ tags:
     description: 通知列表、未读数与已读标记
   - name: feed
     description: 当前用户的关注 Feed
+  - name: hot
+    description: 全站热榜
 security:
   - bearerAuth: []
 paths:
@@ -994,6 +996,46 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/hot:
+    get:
+      tags: [hot]
+      summary: 热榜
+      description: |
+        返回热榜当前快照中可见帖子的 Top `limit`，按热度倒序排列。
+
+        - 公开接口，不需要 JWT；返回的是全站榜单，不含当前用户个性化信息。
+        - 候选由后台 worker 默认每 5 分钟从 MySQL 物化最近 24 小时内 `status = 0`、
+          作者行存在的帖子的 Top100；不按作者禁用状态过滤。
+        - 热度公式为 `(like_count + 3*comment_count + 2*collect_count) / (帖龄小时 + 2)^1.2`，
+          权重、平滑项与指数可由配置调整；取消互动后的净计数在下一次物化时体现。
+        - 快照读取未命中时回源 MySQL 重建榜单并回填；构建锁被占用或重建失败时直接回源
+          MySQL 返回当前 Top `limit`，不写缓存。读取时仍以 MySQL 当前 `status = 0` 与作者行
+          存在性过滤候选。
+        - `limit`：省略时取 `hot.page.default_limit`（默认 20），必须是 1～`hot.page.max_limit`
+          （默认 50）的整数，越界、前导零、符号或非数字返回 `400`。
+        - 不提供 `cursor`、`offset` 或翻页；返回当前快照前 `limit` 条可见帖子。`items` 与帖子
+          列表元素结构一致，为空时是 `[]`；不返回热度 score、排名位次或帖子 `status`。
+        - 整个读取受 `hot.read.timeout`（默认 10 秒）限制，超时或依赖不可用返回 `503`。
+      operationId: getHotRanking
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/HotLimit'
+      responses:
+        '200':
+          description: 热榜列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HotListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -1130,6 +1172,17 @@ components:
       description: |
         单页条数，省略时取 `feed.page.default_limit`（默认 20）。
         必须是 1～`feed.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    HotLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        返回条数，省略时取 `hot.page.default_limit`（默认 20）。
+        必须是 1～`hot.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        仅截取当前 Top100 快照的前若干条，不支持游标或 offset 翻页。
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
@@ -1890,3 +1943,20 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/FeedPage'
+    HotList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: 热榜帖子列表，元素结构与 `Post` 一致；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+    HotListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/HotList'

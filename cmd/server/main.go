@@ -25,6 +25,7 @@ import (
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
 	"gopulse/internal/modules/feed"
+	"gopulse/internal/modules/hot"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/outbox"
 	"gopulse/internal/relay"
@@ -154,6 +155,27 @@ func run() error {
 		Logger:  log,
 		Config:  cfg.Feed.Consumer,
 	})
+	hotRepo := hot.NewRepository(db, hot.ScoreConfig{
+		LikeWeight:     cfg.Hot.Score.LikeWeight,
+		CommentWeight:  cfg.Hot.Score.CommentWeight,
+		CollectWeight:  cfg.Hot.Score.CollectWeight,
+		SmoothingHours: cfg.Hot.Score.SmoothingHours,
+		Exponent:       cfg.Hot.Score.Exponent,
+	})
+	hotCache := hot.NewCache(cache, cfg.Hot.RankTTL, cfg.Hot.Materialize.LockTTL)
+	hotCache.SetLogger(log)
+	hotBuilder := hot.NewBuilder(hot.BuilderOptions{
+		Store:  hotRepo,
+		Cache:  hotCache,
+		Logger: log,
+	})
+	hotWorker := hot.NewWorker(hot.WorkerOptions{
+		Builder:  hotBuilder,
+		Cache:    hotCache,
+		Interval: cfg.Hot.Materialize.Interval,
+		Timeout:  cfg.Hot.Materialize.Timeout,
+		Logger:   log,
+	})
 
 	engine, err := router.New(router.Deps{
 		Config:   cfg,
@@ -190,6 +212,7 @@ func run() error {
 		namedWorker{name: "outbox-relay", run: relayWorker.Run},
 		namedWorker{name: "notification-consumer", run: consumer.Run},
 		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
+		namedWorker{name: "hot-materializer", run: hotWorker.Run},
 	)
 
 	serveErr := make(chan error, 1)
