@@ -1,45 +1,81 @@
 # GoPulse Web
 
-GoPulse 前端工程，React 19 + TypeScript + Vite，独立管理依赖。
+React + TypeScript + Vite 社区前端，独立管理依赖。
 
-## 命令
+## 本地运行
 
 ```bash
-npm install     # 安装依赖
-npm run dev     # 开发服务器，http://localhost:3000
-npm run build   # 类型检查并构建到 dist/
-npm run preview # 预览构建产物
-npm run lint    # Oxlint 检查
+npm ci
+npm run dev
 ```
 
-## 与后端的连接
-
-开发服务器通过 Vite 代理访问后端，避免跨域：
-
-| 前端路径 | 转发到 |
-|---|---|
-| `/healthz` | `http://127.0.0.1:8080/healthz` |
-| `/readyz` | `http://127.0.0.1:8080/readyz` |
-| `/api/*` | `http://127.0.0.1:8080/api/*` |
-
-后端地址可用 `GOPULSE_BACKEND` 覆盖，例如：
+开发地址为 `http://localhost:3000`。开发服务器将 `/api/*`、`/healthz`、`/readyz` 代理到 `http://127.0.0.1:8080`。可以用 `GOPULSE_BACKEND` 指定后端地址：
 
 ```bash
 GOPULSE_BACKEND=http://192.168.1.10:8080 npm run dev
 ```
 
+生产环境必须将前端路由回退到 `index.html`，并将 API 与健康检查路径转发到后端。生产构建不包含 Vite 开发代理。
+
+## 路由
+
+| 路径 | 功能 |
+|---|---|
+| `/` | 已登录进入关注流；游客进入热榜 |
+| `/login`、`/register` | 登录、注册；注册后仍需登录 |
+| `/hot` | 公开热榜 |
+| `/posts/:postId` | 公开帖子详情、评论；登录后可以互动 |
+| `/feed` | 关注流，需要登录 |
+| `/notifications` | 通知与已读操作，需要登录 |
+| `/settings/profile` | 资料编辑与我的帖子，需要登录 |
+| `/status`、`/about` | 开发状态与技术栈 |
+
+后端没有关注状态读取接口，因此详情页暂不显示关注开关。可通过现有接口或脚本建立关注关系，再验证关注流。
+
+## 检查命令
+
+```bash
+npm run lint
+npm run test
+npm run build
+npm run test:watch
+npm run preview
+```
+
+测试使用 Vitest、Testing Library 和 MSW，不依赖真实后端。根目录 `make check` 执行 Go 静态检查、Go 测试，以及前端 lint、组件测试和生产构建。浏览器检查需单独执行。
+
+## 数据与会话
+
+- TanStack Query 管理公开缓存、会话缓存和游标分页。ID 与游标全程保留为字符串。
+- `localStorage` 的 `gopulse.auth.v1` 只保存 Token 与到期时间。接口仅支持 Bearer，前端没有刷新 Token 的能力。
+- 每次替换或清理 Token 都递增会话版本。请求返回时检查原会话，旧响应不能清理新 Token 或修改新会话缓存。
+- 发帖和评论遇到网络失败、超时或任意 `5xx` 时保留输入，要求用户先核对结果，再明确选择重新提交。不会自动重试。
+- 登录失效时，正文草稿按用户 ID 写入 `sessionStorage` 的 `gopulse.drafts.v1`；成功提交、主动退出或切换用户后清理相应草稿。
+- 用户正文只通过 React 文本节点显示。禁止 `dangerouslySetInnerHTML`，不解析 Markdown 或 HTML。
+- 社区样式使用 CSS Modules 隔离，颜色从 `src/styles/tokens.css` 读取；现有开发页保留独立样式。
+
 ## 目录
 
 ```text
 src/
-├── api/client.ts        # Axios 实例与检查接口
-├── hooks/useHealth.ts   # 周期拉取 /healthz 与 /readyz
-├── layouts/AppLayout.tsx
-├── pages/               # 概览、技术栈、404
-├── router.tsx           # React Router 路由表
-├── main.tsx
-└── styles.css
+├── api/          # HTTP、错误分类与接口类型
+├── app/          # QueryClient、反馈与错误边界
+├── auth/         # 会话存储、校验与路由守卫
+├── components/   # 帖子卡片、壳层与基础组件
+├── features/     # 游标查询、缓存修补、草稿、发帖与未读轮询
+├── lib/          # 校验、格式化与站内跳转
+├── pages/        # 页面与表单
+├── styles/       # 社区颜色变量与样式
+└── test/         # MSW 与组件测试
 ```
 
-> 端口固定为 3000。Vite 默认的 5173 在部分 Windows + WSL 环境会落在系统保留端口段内，
-> 表现为 `Port 5173 is already in use`。
+## 浏览器检查
+
+浏览器脚本使用 Playwright 拦截 API，验证三种屏幕宽度下的主要页面、横向溢出和发帖弹层键盘操作。先启动开发服务器，再执行：
+
+```bash
+npx playwright install chromium
+npm run test:browser
+```
+
+已有兼容 Chromium 时，可以通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定其可执行文件；`GOPULSE_WEB_URL` 可以覆盖开发服务器地址。模拟接口测试不能替代计划第 8.2 节的真实后端验收。

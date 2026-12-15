@@ -7,7 +7,9 @@
 | Vite | 最新稳定版 | 构建工具 |
 | React Router | 7.x | 前端路由 |
 | Axios | 1.x | HTTP 请求 |
-| Ant Design | 5.x | UI 组件库（可选，也可 Tailwind） |
+| TanStack Query | 5.x | 服务端缓存、会话隔离与游标分页 |
+| CSS | CSS Modules、语义变量 | 社区界面与响应式布局 |
+| Vitest / Testing Library / MSW / Playwright | 见 web/package-lock.json | 纯函数与组件接口测试 |
 | Node.js | 26 LTS | 前端构建运行时 |
 
 # **后端**
