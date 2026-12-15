@@ -8,7 +8,7 @@ MIGRATE_BIN := $(BIN_DIR)/gopulse-migrate
 
 .DEFAULT_GOAL := help
 
-.PHONY: help infra-up infra-down infra-logs run migrate-up migrate-down migrate-version migrate-force test vet build web-install web-dev web-build check
+.PHONY: help infra-up infra-down infra-logs run migrate-up migrate-down migrate-version migrate-force test vet build web-install web-dev web-build web-check check
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -54,4 +54,7 @@ web-dev: ## 启动前端开发服务器
 web-build: ## 构建前端
 	cd web && npm run build
 
-check: vet test web-build ## 提交前检查：静态检查、测试与前端构建
+web-check: ## 检查前端代码、组件测试与生产构建
+	cd web && npm run lint && npm run test && npm run build
+
+check: vet test web-check ## 提交前检查：Go 与前端的静态检查、测试和构建
