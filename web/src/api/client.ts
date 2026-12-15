@@ -27,7 +27,7 @@ export interface ReadinessData {
 
 const http = axios.create({
   baseURL: '/',
-  timeout: 8000,
+  timeout: 15000,
   headers: { Accept: 'application/json' },
 })
 
