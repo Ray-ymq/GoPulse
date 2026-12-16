@@ -1,3 +1,0 @@
-# Keep executable and formatter-sensitive source files stable across platforms.
-*.sh text eol=lf
-*.go text eol=lf

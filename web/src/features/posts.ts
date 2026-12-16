@@ -1,0 +1,61 @@
+import { useInfiniteQuery, type InfiniteData } from '@tanstack/react-query'
+import { request } from '../api/http'
+import type { Page, Post } from '../api/types'
+import { queryClient } from '../app/queryClient'
+export function usePages<T>(
+  key: readonly unknown[],
+  path: string,
+  auth = false,
+) {
+  return useInfiniteQuery({
+    queryKey: key,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      request<Page<T>>(
+        `${path}${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ''}`,
+        { signal, auth },
+      ),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    ...(path === '/feed' ? { retry: false } : {}),
+  })
+}
+export async function resetPages(key: readonly unknown[]) {
+  await queryClient.cancelQueries({ queryKey: key, exact: true })
+  queryClient.setQueryData<InfiniteData<Page<unknown>>>(key, (old) =>
+    old ? { pages: old.pages.slice(0, 1), pageParams: [undefined] } : old,
+  )
+  await queryClient.invalidateQueries({ queryKey: key, exact: true })
+}
+export function patchPost(id: string, patch: Partial<Post>) {
+  queryClient.setQueriesData<Post>({ queryKey: ['post', id] }, (old) =>
+    old ? { ...old, ...patch } : old,
+  )
+  queryClient.setQueriesData<{ items: Post[] }>({ queryKey: ['hot'] }, (old) =>
+    old
+      ? {
+          ...old,
+          items: old.items.map((post) =>
+            post.id === id ? { ...post, ...patch } : post,
+          ),
+        }
+      : old,
+  )
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const key = query.queryKey
+    if (key[0] !== 'user-posts' && !(key[0] === 'session' && key[2] === 'feed'))
+      continue
+    queryClient.setQueryData<InfiniteData<Page<Post>>>(key, (old) =>
+      old
+        ? {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              items: page.items.map((post) =>
+                post.id === id ? { ...post, ...patch } : post,
+              ),
+            })),
+          }
+        : old,
+    )
+  }
+}

@@ -1,0 +1,116 @@
+/* eslint-disable react/only-export-components -- 路由或 Context 模块同时导出配套接口。 */
+import { lazy, Suspense, useEffect } from 'react'
+import {
+  createBrowserRouter,
+  Navigate,
+  Outlet,
+  ScrollRestoration,
+  useLocation,
+} from 'react-router-dom'
+import { AppLayout } from './layouts/AppLayout'
+import CommunityLayout from './components/layout/CommunityLayout'
+import { RequireAuth } from './auth/RequireAuth'
+import { useAuth } from './auth/AuthProvider'
+import { Skeleton } from './components/ui/UI'
+import { cx } from './styles/classes'
+import { RouteError } from './app/ErrorBoundary'
+const AuthPage = lazy(() => import('./pages/AuthPage'))
+const FeedPage = lazy(() => import('./pages/FeedPage'))
+const HotPage = lazy(() => import('./pages/HotPage'))
+const PostPage = lazy(() => import('./pages/PostPage'))
+const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const HomePage = lazy(() =>
+  import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
+)
+const AboutPage = lazy(() =>
+  import('./pages/AboutPage').then((module) => ({ default: module.AboutPage })),
+)
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((module) => ({
+    default: module.NotFoundPage,
+  })),
+)
+function Root() {
+  const location = useLocation()
+  useEffect(() => {
+    const titles: Record<string, string> = {
+      '/login': '登录',
+      '/register': '注册',
+      '/feed': '关注',
+      '/hot': '热榜',
+      '/notifications': '通知',
+      '/settings/profile': '资料',
+      '/status': '服务状态',
+      '/about': '关于',
+    }
+    document.title = `${titles[location.pathname] ?? (location.pathname.startsWith('/posts/') ? '帖子详情' : '页面不存在')} · GoPulse`
+    let focused = false
+    const focusHeading = () => {
+      const heading = document.querySelector<HTMLElement>(
+        `main h1, .${cx('gp-auth-form')} h1`,
+      )
+      if (heading && !focused) {
+        heading.tabIndex = -1
+        heading.focus({ preventScroll: true })
+        focused = true
+        observer.disconnect()
+      }
+    }
+    const observer = new MutationObserver(focusHeading)
+    observer.observe(document.body, { childList: true, subtree: true })
+    focusHeading()
+    return () => observer.disconnect()
+  }, [location.pathname])
+  return (
+    <>
+      <Suspense fallback={<Skeleton />}>
+        <Outlet />
+      </Suspense>
+      <ScrollRestoration />
+    </>
+  )
+}
+function Index() {
+  const auth = useAuth()
+  return auth.checking ? (
+    <Skeleton />
+  ) : (
+    <Navigate to={auth.snapshot.accessToken ? '/feed' : '/hot'} replace />
+  )
+}
+export const router = createBrowserRouter([
+  {
+    element: <Root />,
+    errorElement: <RouteError />,
+    children: [
+      { path: 'login', element: <AuthPage /> },
+      { path: 'register', element: <AuthPage /> },
+      {
+        element: <CommunityLayout />,
+        errorElement: <RouteError />,
+        children: [
+          { index: true, element: <Index /> },
+          { path: 'hot', element: <HotPage /> },
+          { path: 'posts/:postId', element: <PostPage /> },
+          {
+            element: <RequireAuth />,
+            children: [
+              { path: 'feed', element: <FeedPage /> },
+              { path: 'settings/profile', element: <ProfilePage /> },
+              { path: 'notifications', element: <NotificationsPage /> },
+            ],
+          },
+          { path: '*', element: <NotFoundPage /> },
+        ],
+      },
+      {
+        element: <AppLayout />,
+        children: [
+          { path: 'status', element: <HomePage /> },
+          { path: 'about', element: <AboutPage /> },
+        ],
+      },
+    ],
+  },
+])

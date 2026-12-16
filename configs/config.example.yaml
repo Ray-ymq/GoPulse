@@ -1,0 +1,128 @@
+# GoPulse 配置示例
+# 复制为 configs/config.yaml 后按需修改；所有配置均可用 GOPULSE_ 前缀的环境变量覆盖，
+# 例如 GOPULSE_MYSQL_PASSWORD、GOPULSE_APP_PORT。
+
+app:
+  env: development          # development / test / production
+  port: 8080
+  read_timeout: 10s
+  write_timeout: 15s
+  idle_timeout: 60s
+  shutdown_timeout: 10s
+  # 可信反向代理的 IP 或 CIDR，默认空列表表示不信任任何代理，
+  # 此时只使用直接连接的对端 IP，忽略 X-Forwarded-For 与 X-Real-IP。
+  trusted_proxies: []
+
+log:
+  level: info               # debug / info / warn / error
+  format: console           # console / json
+
+health:
+  timeout: 2s               # /readyz 依赖探测总超时
+
+mysql:
+  host: 127.0.0.1
+  port: 3306
+  user: gopulse
+  password: gopulse123456
+  database: gopulse
+  max_open_conns: 20
+  max_idle_conns: 10
+  conn_max_lifetime: 30m
+  ping_timeout: 3s
+
+redis:
+  addr: 127.0.0.1:6379
+  password: ""
+  db: 0
+  dial_timeout: 3s
+  ping_timeout: 3s
+
+rabbitmq:
+  url: amqp://gopulse:gopulse123456@127.0.0.1:5672/gopulse
+  dial_timeout: 5s
+
+snowflake:
+  node_id: 1                # 多实例部署时每个实例必须不同，范围 0-1023
+
+auth:
+  # 必填，至少 32 字节的随机密钥，不得写入仓库。
+  # 建议用环境变量注入：GOPULSE_AUTH_JWT_SECRET
+  # 生成示例：openssl rand -base64 48
+  jwt_secret: ""
+  jwt_issuer: gopulse       # 签发方，必须与校验时一致
+  token_ttl: 24h            # 登录态有效期，至少 1s，不自动续期
+  max_body_bytes: 16384     # 注册、登录、编辑资料的请求体字节上限（16 KiB）
+  rate_limit:
+    window: 1m              # 各限流维度的计数窗口，至少 1s
+    register_ip_limit: 5    # 每个 IP 在窗口内可通过的注册请求数
+    login_ip_limit: 30      # 每个 IP 在窗口内可通过的登录请求数
+    login_username_limit: 10 # 每个用户名在窗口内可通过的登录请求数
+
+post:
+  # 发帖请求体的字节上限（32 KiB），只用于 POST /api/v1/posts。
+  max_body_bytes: 32768
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100
+
+interaction:
+  # 发表评论请求体的字节上限（16 KiB），只用于 POST /api/v1/posts/{postId}/comments。
+  # 1000 个全部用 JSON Unicode 转义的 emoji 约 12014 字节，16 KiB 可覆盖该正文。
+  max_body_bytes: 16384
+  page:
+    default_limit: 20       # 评论列表、我赞过与我收藏省略 limit 时的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+
+hot:
+  page:
+    default_limit: 20       # 热榜省略 limit 时的条数，至少为 1
+    max_limit: 50           # 热榜单页上限，需不小于 default_limit 且不超过 100
+  read:
+    timeout: 10s            # 一次热榜读取的缓存、构建与回源总期限，必须大于 materialize.timeout
+  materialize:
+    interval: 5m            # 定时物化刷新周期，至少为 1s 且小于 rank_ttl
+    timeout: 5s             # 一次物化构建（快照查询、临时写入、发布）的总期限，必须大于 0
+    lock_ttl: 10s           # 热榜构建锁 TTL，不能小于 materialize.timeout
+  rank_ttl: 30m             # 正式榜单与就绪标记发布后的 TTL，必须大于 materialize.interval
+  score:
+    like_weight: 1          # 点赞权重，[0, 1e6] 内的有限数
+    comment_weight: 3       # 评论权重，[0, 1e6] 内的有限数
+    collect_weight: 2       # 收藏权重，[0, 1e6] 内的有限数，三个权重至少一个大于 0
+    smoothing_hours: 2      # 帖龄平滑项（小时），[1e-6, 1e6] 内的有限数
+    exponent: 1.2           # 帖龄指数，(0, 10] 内的有限数
+
+relay:
+  poll_interval: 1s         # 空闲轮询间隔，也是失败退避起点，至少 100ms
+  max_backoff: 30s          # 连续失败退避上限，不小于 poll_interval
+  batch_size: 100           # 单批事件数，1-1000
+  publish_timeout: 5s       # 单批 AMQP 会话从连接到关闭的总超时，必须大于 0
+  db_timeout: 5s            # 每次 outbox 查询或批量标记的超时，必须大于 0
+
+notification:
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+  consumer:
+    prefetch: 10            # 未确认消息上限，1-100
+    amqp_timeout: 5s        # 每次订阅建立、确认或关闭操作的超时，必须大于 0
+    db_timeout: 5s          # 每条通知写入的超时，必须大于 0
+    retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
+    max_retry_backoff: 30s  # 退避上限，不小于起点
+
+feed:
+  page:
+    default_limit: 20       # 省略 limit 时返回的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+  read:
+    timeout: 10s            # 鉴权与参数校验后整个 Feed 读取的总期限
+  rebuild:
+    lock_ttl: 10s           # 收件箱重建锁 TTL，不能小于 rebuild.timeout
+    timeout: 5s             # 一次重建的 MySQL 快照查询与 Redis 发布期限
+  consumer:
+    prefetch: 10            # 扇出消费者未确认消息上限，1-100
+    amqp_timeout: 5s        # 每次订阅建立、确认、拒绝、nack 与关闭的超时
+    db_timeout: 5s          # 每页粉丝查询的超时
+    redis_timeout: 5s       # 每批 Redis 扇出脚本的超时
+    retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
+    max_retry_backoff: 30s  # 退避上限，不小于起点

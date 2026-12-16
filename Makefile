@@ -1,159 +1,60 @@
-.PHONY: help list-go-modules list-npm-modules list-ci-labels lint-tool lint lint-all test race check check-all build build-programs ci-plan ci-tools ci-workspace ci-check ci-build ci-test check-commits hooks-install version-plan version-update check-versions check-version-files commit
+# GoPulse 本地开发命令
+SHELL := /bin/bash
 
-# Component dispatch. This list is the single source of truth for module names;
-# each component owns a Makefile that holds its own build and test details.
-GO_MODULES := backend/business
-NPM_MODULES := frontend/web
-MODULES := $(GO_MODULES) $(NPM_MODULES)
+CONFIG ?= configs/config.yaml
+BIN_DIR := bin
+SERVER_BIN := $(BIN_DIR)/gopulse-server
+MIGRATE_BIN := $(BIN_DIR)/gopulse-migrate
 
-GOPULSE_IMAGE_TAG ?= $(shell cat VERSION)
-COMPOSE = GOPULSE_IMAGE_TAG="$(GOPULSE_IMAGE_TAG)" docker compose
 .DEFAULT_GOAL := help
 
-.PHONY: container-build container-config container-up container-down container-logs
+.PHONY: help infra-up infra-down infra-logs run migrate-up migrate-down migrate-version migrate-force test vet build web-install web-dev web-build web-check check
 
-container-build:
-	@docker build --build-arg VERSION="$$(cat VERSION)" -t "gopulse/backend:$(GOPULSE_IMAGE_TAG)" -f backend/business/Dockerfile .
-	@docker build --build-arg VERSION="$$(cat VERSION)" -t "gopulse/web:$(GOPULSE_IMAGE_TAG)" -f frontend/web/Dockerfile .
+help: ## 显示可用命令
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-container-config:
-	@$(COMPOSE) config --quiet
+infra-up: ## 启动 MySQL、Redis、RabbitMQ
+	docker compose up -d --wait
 
-container-up: container-config
-	@$(COMPOSE) up -d --wait --wait-timeout 300
+infra-down: ## 停止本地中间件
+	docker compose down
 
-container-down:
-	@$(COMPOSE) down
+infra-logs: ## 查看中间件日志
+	docker compose logs -f --tail=100
 
-container-logs:
-	@$(COMPOSE) logs --tail=100 -f
+run: ## 启动后端服务
+	go run ./cmd/server -config $(CONFIG)
 
-# CI and local reproductions use this private workspace so shared Go modules
-# come from this checkout, never an older copy downloaded from the module proxy.
-CI_WORKSPACE := $(CURDIR)/.run/ci/go.work
-LINT_VERSION = $(shell python3 -c 'import json; print(json.load(open("tools/ci/toolchains.json"))["golangci_lint"]["version"])')
-LINT_TOOL = $(CURDIR)/.run/tools/golangci-lint/$(LINT_VERSION)/$(shell go env GOHOSTOS)-$(shell go env GOHOSTARCH)/golangci-lint
+migrate-up: ## 执行全部数据库迁移
+	go run ./cmd/migrate -config $(CONFIG) -action up
 
-REQUIRE_MODULE = $(if $(and $(MODULE),$(filter $(MODULE),$(MODULES))),:,printf '%s\n' '[gopulse] ERROR: specify a registered MODULE, for example MODULE=backend/business' >&2; exit 2)
+migrate-down: ## 回滚全部数据库迁移
+	go run ./cmd/migrate -config $(CONFIG) -action down
 
-help:
-	@printf '%s\n' 'GoPulse 构建与验证入口：' '  make test / race / check / lint / build MODULE=backend/business' '  make ci-check / ci-test / ci-build MODULE=backend/business' '  make build / ci-tools / list-ci-labels' 'Go modules: $(GO_MODULES)' 'Frontend modules: $(NPM_MODULES)'
-	@printf '%s\n' '容器部署入口：' '  make container-build / container-config / container-up / container-down / container-logs' '  GOPULSE_IMAGE_TAG 默认读取 VERSION；部署步骤见 deploy/README.md。'
-	@printf '%s\n' '产品版本入口：' '  make version-plan / version-update / commit MESSAGE_FILE=/path/to/message.txt' '  make check-version-files / check-versions；规则见 docs/版本管理.md。'
+migrate-version: ## 查看当前迁移版本
+	go run ./cmd/migrate -config $(CONFIG) -action version
 
-list-go-modules:
-	@printf '%s\n' $(GO_MODULES)
+test: ## 运行后端测试
+	go test ./...
 
-list-npm-modules:
-	@printf '%s\n' $(NPM_MODULES)
+vet: ## 运行 Go 静态检查
+	go vet ./...
 
-list-ci-labels:
-	@printf '%s\n' $(addprefix ci:,$(GO_MODULES)) ci:none
+build: ## 构建后端二进制到 bin/
+	mkdir -p $(BIN_DIR)
+	go build -trimpath -o $(SERVER_BIN) ./cmd/server
+	go build -trimpath -o $(MIGRATE_BIN) ./cmd/migrate
 
-lint-tool:
-	@python3 tools/ci/lint_tool.py
+web-install: ## 安装前端依赖
+	cd web && npm install
 
-lint:
-	@$(REQUIRE_MODULE)
-ifneq ($(filter $(MODULE),$(GO_MODULES)),)
-	@$(MAKE) --no-print-directory lint-tool
-	@$(MAKE) --no-print-directory -C $(MODULE) lint GOLANGCI_LINT="$(LINT_TOOL)"
-else
-	@$(MAKE) --no-print-directory -C $(MODULE) lint
-endif
+web-dev: ## 启动前端开发服务器
+	cd web && npm run dev
 
-lint-all:
-	@status=0; for module in $(MODULES); do \
-	  printf '%s\n' "==> lint $$module"; \
-	  $(MAKE) --no-print-directory lint MODULE=$$module || status=1; \
-	done; exit $$status
+web-build: ## 构建前端
+	cd web && npm run build
 
-test:
-	@$(REQUIRE_MODULE)
-	@$(MAKE) --no-print-directory -C $(MODULE) test
+web-check: ## 检查前端代码、组件测试与生产构建
+	cd web && npm run lint && npm run test && npm run build
 
-race:
-	@$(REQUIRE_MODULE)
-	@$(MAKE) --no-print-directory -C $(MODULE) race
-
-check:
-	@$(REQUIRE_MODULE)
-	@$(MAKE) --no-print-directory -C $(MODULE) check
-
-check-all:
-	@for module in $(MODULES); do \
-	  printf '%s\n' "==> $$module"; \
-	  $(MAKE) --no-print-directory check MODULE=$$module || exit 1; \
-	done
-
-ci-plan: export GOPULSE_CI_LABELS := $(LABELS)
-ci-plan:
-	@test -z "$(ALL)" || { printf '%s\n' 'ALL is no longer supported; select explicit ci:<module> labels.' >&2; exit 2; }
-	@test -z "$$GOPULSE_CI_LABELS" || test -z "$(BASE_REF)" || { printf '%s\n' 'LABELS and the local-only BASE_REF mode are mutually exclusive.' >&2; exit 2; }
-	@python3 tools/ci/modules.py plan $(if $(BASE_REF),--base-ref "$(BASE_REF)",)
-
-ci-tools:
-	@python3 -m unittest discover -s tools/ci -p 'test_*.py' -v
-
-check-commits:
-	@python3 tools/ci/commits.py $(if $(MESSAGE_FILE),--message-file "$(MESSAGE_FILE)",$(if $(BASE_REF),--base-ref "$(BASE_REF)",))
-
-version-plan version-update:
-	@test -n "$(MESSAGE_FILE)" || { printf '%s\n' '必须指定 MESSAGE_FILE=/path/to/message.txt' >&2; exit 2; }
-	@python3 tools/ci/versions.py $(patsubst version-%,%,$@) --message-file "$(MESSAGE_FILE)" $(if $(BASE_REF),--base-ref "$(BASE_REF)",)
-
-commit:
-	@test -n "$(MESSAGE_FILE)" || { printf '%s\n' '必须指定 MESSAGE_FILE=/path/to/message.txt' >&2; exit 2; }
-	@python3 tools/ci/commits.py --message-file "$(MESSAGE_FILE)"
-	@python3 tools/ci/versions.py update --message-file "$(MESSAGE_FILE)" --staged
-	@python3 tools/ci/branches.py check
-	@git commit -F "$(MESSAGE_FILE)"
-	@python3 tools/ci/branches.py sync
-
-check-versions:
-	@python3 tools/ci/versions.py check $(if $(BASE_REF),--base-ref "$(BASE_REF)",)
-
-check-version-files:
-	@python3 tools/ci/versions.py check --current-only
-
-hooks-install:
-	@configured="$$(git config --get core.hooksPath || true)"; \
-	  test -z "$$configured" || test "$$configured" = .githooks || { printf '%s\n' 'Existing core.hooksPath is configured; refusing to overwrite it.' >&2; exit 2; }
-	@configured="$$(git config --get commit.template || true)"; \
-	  template="$$(git rev-parse --show-toplevel)/.gitmessage"; \
-	  test -z "$$configured" || test "$$configured" = .gitmessage || test "$$configured" = "$$template" || { printf '%s\n' 'Existing commit.template is configured; refusing to overwrite it.' >&2; exit 2; }
-	@chmod +x .githooks/commit-msg .githooks/post-commit .githooks/pre-push
-	@git config --local core.hooksPath .githooks
-	@git config --local commit.template "$$(git rev-parse --show-toplevel)/.gitmessage"
-	@printf '%s\n' 'Enabled commit checks and the commit template for this repository.'
-
-ci-workspace:
-	@python3 tools/ci/modules.py workspace
-
-ci-check: ci-workspace
-	@$(REQUIRE_MODULE)
-	@GOWORK="$(CI_WORKSPACE)" $(MAKE) --no-print-directory check MODULE="$(MODULE)"
-	@GOWORK="$(CI_WORKSPACE)" $(MAKE) --no-print-directory lint MODULE="$(MODULE)"
-
-ci-build: ci-workspace
-	@$(REQUIRE_MODULE)
-	@GOWORK="$(CI_WORKSPACE)" $(MAKE) --no-print-directory build MODULE="$(MODULE)"
-
-ci-test: ci-workspace
-	@$(REQUIRE_MODULE)
-	@GOWORK="$(CI_WORKSPACE)" $(MAKE) --no-print-directory $(if $(filter $(MODULE),$(GO_MODULES)),race,test) MODULE="$(MODULE)"
-
-# 指定 MODULE 时仅构建该模块，否则构建全部模块。
-build:
-ifdef MODULE
-	@$(REQUIRE_MODULE)
-	@$(MAKE) --no-print-directory -C $(MODULE) build
-else
-	@$(MAKE) --no-print-directory build-programs
-endif
-
-build-programs:
-	@for module in $(MODULES); do \
-	  printf '%s\n' "==> build $$module"; \
-	  $(MAKE) --no-print-directory -C $$module build || exit 1; \
-	done
+check: vet test web-check ## 提交前检查：Go 与前端的静态检查、测试和构建

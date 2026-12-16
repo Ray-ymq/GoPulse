@@ -1,0 +1,26 @@
+:root {
+  --gp-bg: #f3f7fe;
+  --gp-surface: #fff;
+  --gp-avatar-1: #e2edff;
+  --gp-avatar-2: #dce8fa;
+  --gp-sunken: #edf4ff;
+  --gp-ink: #14213d;
+  --gp-ink-2: #2c3a54;
+  --gp-muted: #5d6d86;
+  --gp-faint: #5f708a;
+  --gp-line: #dfe9f7;
+  --gp-line-strong: #c5d7ef;
+  --gp-primary: #2563eb;
+  --gp-primary-strong: #1d4ed8;
+  --gp-soft: #e8f1ff;
+  --gp-success: #16835d;
+  --gp-danger: #c93636;
+  --gp-shadow: 0 4px 24px -16px #2563eb30;
+  --gp-overlay: #14213d55;
+  --gp-space-1: 4px;
+  --gp-space-2: 8px;
+  --gp-space-3: 12px;
+  --gp-space-4: 16px;
+  --gp-space-6: 24px;
+  --gp-space-8: 32px;
+}

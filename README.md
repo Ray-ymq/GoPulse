@@ -1,136 +1,250 @@
 # GoPulse
 
-GoPulse 是社交内容应用，提供注册登录、用户资料、关注、帖子、评论、点赞、收藏、搜索和异步通知。用户前端采用现代简洁主题，通过业务 API 访问数据。超级管理员可以在同一前端查询账号角色，并授予或撤销超级管理员权限。
+GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以发布文字帖子、点赞、收藏、评论，并通过关注流和热榜浏览内容。仓库包含后端 API、Web 前端、数据库迁移和本地开发环境。
 
-## 模块与技术
+## 功能
 
-| 路径 | 技术与职责 |
-| --- | --- |
-| `backend/business/` | Go、Gin；提供 API、Outbox 分发、通知任务、搜索索引及数据库迁移 |
-| `frontend/web/` | Vue 3、Vue Router、TypeScript、Vite；提供用户界面和超级管理员角色管理页面 |
-| `tools/ci/` | Python 与 Node.js；执行模块选择、提交校验及工具测试 |
+| 功能 | 当前支持 |
+|---|---|
+| 账号与资料 | 注册、登录、退出，修改昵称、头像地址和简介 |
+| 帖子 | 发布纯文本帖子，查看详情、最新帖子和指定用户的帖子 |
+| 互动 | 点赞、收藏、一级评论，查询我赞过和我收藏的帖子 |
+| 关注流（Feed） | 关注、取关，按发布时间浏览当前关注用户的帖子 |
+| 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
+| 通知 | 接收点赞、评论和关注通知，查看未读数，标记单条或全部已读 |
 
-MySQL 保存业务数据，Redis 提供缓存和共享限流，RabbitMQ 传递异步任务，Elasticsearch 提供搜索。模块清单以根 [Makefile](Makefile) 为准，产品版本以 [VERSION](VERSION) 为准。详细技术说明见 [技术栈说明](docs/GoPulse%20技术栈.md)。
+Web 前端提供注册登录、发帖、热榜、关注流、帖子详情与互动、通知和资料编辑页面。游客可以浏览热榜、帖子详情和评论；发帖与互动需要登录。
 
-## 目录导航
+后端还提供关注、取关，以及“我赞过”“我收藏”的列表查询接口。前端暂未提供这些功能的入口，后端也没有关注状态读取接口。账号注册后仍需登录；新账号尚未关注其他用户时，关注流为空。
+
+## 本地运行
+
+需要 Go 1.26.7+、Node.js 26+、npm、Make、Docker 和 Docker Compose。下列命令在仓库根目录执行，密钥生成命令需要 OpenSSL。
+
+### 1. 启动中间件并建表
+
+```bash
+make infra-up
+make migrate-up
+```
+
+Compose 启动 MySQL、Redis 和 RabbitMQ，并等待健康检查通过。迁移命令创建业务表，不需要 JWT 密钥。Compose 仅运行中间件，后端和前端分别在本机启动。
+
+### 2. 启动后端
+
+JWT 密钥必须至少为 32 字节，不得写入仓库或日志。下面的命令生成随机密钥并启动服务：
+
+```bash
+export GOPULSE_AUTH_JWT_SECRET="$(openssl rand -base64 48)"
+make run
+```
+
+缺少密钥时，服务会在连接依赖和监听端口之前退出。本地默认连接参数与 Compose 一致，无需先创建配置文件。
+
+### 3. 启动前端
+
+另开一个终端，执行：
+
+```bash
+make web-install
+make web-dev
+```
+
+| 地址 | 用途 |
+|---|---|
+| <http://localhost:3000> | 社区前端 |
+| <http://localhost:3000/status> | 服务状态页 |
+| <http://localhost:8080/healthz> | 后端存活检查 |
+| <http://localhost:8080/readyz> | MySQL、Redis、RabbitMQ 就绪检查 |
+| <http://localhost:15672> | RabbitMQ 管理台，本地账号和密码见 `compose.yaml` |
+
+`/healthz` 在进程能处理请求时返回 `200`。`/readyz` 在全部依赖可用时返回 `200`，任一依赖不可用时返回 `503`。
+
+开发服务器将 `/api`、`/healthz` 和 `/readyz` 代理到 `http://127.0.0.1:8080`。更换后端地址时，可以执行 `GOPULSE_BACKEND=http://127.0.0.1:8081 make web-dev`。
+
+停止前后端时，在各自终端按 `Ctrl+C`。执行 `make infra-down` 停止并移除中间件容器；命名数据卷会保留。
+
+## API 使用
+
+业务接口统一使用 `/api/v1` 前缀。完整路径、请求字段、响应和错误码见 [OpenAPI 定义](api/openapi.yaml)。
+
+| 模块 | 主要接口（省略 `/api/v1`） |
+|---|---|
+| 账号与资料 | `POST /auth/register`、`POST /auth/login`、`POST /auth/logout`、`GET /users/me`、`PATCH /users/me` |
+| 帖子 | `POST /posts`、`GET /posts`、`GET /posts/{postId}`、`GET /users/{userId}/posts` |
+| 关注 | `PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow` |
+| 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
+| 评论 | `POST /posts/{postId}/comments`、`GET /posts/{postId}/comments` |
+| 互动查询 | `GET /posts/{postId}/interaction`、`GET /users/me/likes`、`GET /users/me/collects` |
+| 内容流 | `GET /feed`、`GET /hot` |
+| 通知 | `GET /notifications`、`GET /notifications/unread-count`、`POST /notifications/{notificationId}/read`、`POST /notifications/read-all` |
+
+注册、登录、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
+
+### 注册、登录与发帖
+
+下面的示例需要 `curl` 和 `jq`，后端应已启动。重复注册同一用户名会返回冲突错误。
+
+```bash
+API=http://localhost:8080/api/v1
+
+# 注册
+curl -fsS "$API/auth/register" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice_01","password":"pass word 123"}'
+
+# 登录并保存 Token
+TOKEN=$(curl -fsS "$API/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice_01","password":"pass word 123"}' \
+  | jq -r '.data.access_token')
+
+# 发帖并保存帖子 ID
+POST_ID=$(curl -fsS "$API/posts" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"第一条 GoPulse"}' \
+  | jq -r '.data.id')
+
+# 公开读取帖子详情
+curl -fsS "$API/posts/$POST_ID"
+```
+
+要在关注流中查看另一位用户的帖子，先注册另一个账号，并由该账号发帖。将其注册响应中的 `data.id` 填入下面的变量，再使用上例登录的账号执行：
+
+```bash
+OTHER_USER_ID='<另一位用户的 ID>'
+curl -fsS -X PUT "$API/users/$OTHER_USER_ID/follow" \
+  -H "Authorization: Bearer $TOKEN"
+curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
+```
+
+### 响应与调用约定
+
+接口使用统一的响应结构：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {},
+  "request_id": "d57b409ad37e250c802142cd9f699f08"
+}
+```
+
+- `code = 0` 表示成功，非零值表示业务错误。`request_id` 同时通过 `X-Request-ID` 响应头返回，可用于查询日志。
+- ID 和游标使用字符串。客户端应原样回传 `next_cursor`，不要把 ID 转为 JavaScript `number`，也不要根据响应时间自行拼接游标。
+- 分页列表返回 `data.items` 和 `data.next_cursor`；空列表的 `items` 为 `[]`，末页游标为 `null`。默认每页 20 条、最多 50 条，可通过配置调整。热榜只接受 `limit`，不支持游标翻页。
+- 帖子按 ID 倒序，评论按 ID 正序，“我赞过”和“我收藏”按关系 ID 倒序，关注流按发布时间与帖子 ID 倒序。分页不是快照；刷新评论时，必须从第一页沿 `next_cursor` 读到 `null`，并按评论 ID 合并，才能补齐晚提交的较小 ID。
+- 帖子和评论按纯文本处理，不解析 Markdown 或 HTML。正文去除首尾空白后，帖子长度为 1～2000 个 Unicode 码点，评论长度为 1～1000 个码点，均不能包含 NUL。
+- 关注、取关、点赞、取消点赞、收藏和取消收藏均为幂等操作。发帖和评论不幂等；发生网络错误、超时或 `503` 时，提交结果可能未知，应先核对结果再重试。
+- 关注自己返回 `400`；关注不存在或已禁用的用户返回 `404`。取关不校验目标账号状态。只能读取和标记自己的通知，访问其他用户的通知返回 `404`。
+- 默认登录态有效期为 24 小时，不自动续期。退出会撤销当前 Token；Redis 登录态丢失后，即使 JWT 尚未过期，也需要重新登录。
+- 注册和登录受限流保护。默认每个 1 分钟窗口内，同一 IP 最多通过 5 次注册、30 次登录，同一用户名最多通过 10 次登录；超限返回 `429` 和 `Retry-After`。
+- 默认发帖请求体上限为 32 KiB；注册、登录、编辑资料和评论为 16 KiB，超限返回 `413`。发帖、编辑资料和评论会先检查请求体大小，再执行鉴权。
+
+## 技术与架构
+
+后端采用单体服务，HTTP API、Outbox Relay、通知消费者、Feed 消费者和热榜定时任务在同一进程运行。
+
+| 部分 | 技术 |
+|---|---|
+| 后端 | Go、Gin、`database/sql`、go-sql-driver/mysql、Viper、Zap |
+| 鉴权 | JWT（HS256）、Redis 登录态、bcrypt 密码哈希 |
+| 存储与消息 | MySQL 8.4、Redis 8.2、RabbitMQ 4.1 |
+| 前端 | React 19、TypeScript 6、Vite、React Router、TanStack Query、Axios |
+| 数据库迁移 | golang-migrate，迁移文件嵌入迁移二进制 |
+| 测试 | Go testing、Vitest、Testing Library、MSW、Playwright |
+
+MySQL 保存账号、帖子、关注、互动、通知和 Outbox 事件。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、点赞和评论事件进入通知队列。
+
+通知和 Feed 扇出异步完成，写请求成功时，通知或关注流可能尚未更新。收藏不产生通知；点赞或评论自己的帖子也不产生通知。取消点赞不撤回已有通知，重新点赞会产生新通知。
+
+关注流在 Redis 中保存每位用户最多 500 条候选，读取时按 MySQL 当前关注关系和帖子状态过滤。缓存未就绪时从 MySQL 重建；翻页结束只表示当前候选窗口耗尽。
+
+热榜保存最近 24 小时帖子的 Top100 快照，默认每 5 分钟刷新，缓存有效期为 30 分钟；读取未命中时触发重建。默认热度公式如下，权重、平滑项和指数均可配置：
 
 ```text
-GoPulse/
-├── backend/          # 后端说明与业务 Go 模块
-├── frontend/web/     # Vue 用户前端与角色管理页面
-├── tools/ci/         # CI 模块选择、验证与提交规范工具
-├── tools/make/       # 共享 Makefile 片段
-├── docs/             # 技术与设计资料
-├── .github/          # GitHub Actions 与 PR 模板
-├── .githooks/        # Git 提交钩子
-├── .env.example      # 配置示例
-├── Makefile          # 模块清单与统一验证入口
-└── VERSION           # 产品版本
+热度 = (点赞数 + 3 × 评论数 + 2 × 收藏数) / (帖龄小时 + 2)^1.2
 ```
 
-后端目录、进程入口和维护操作见 [后端说明](backend/README.md)。前端开发与交互说明见 [前端说明](frontend/web/README.md)。
+服务运行期间 RabbitMQ 中断时，业务事件留在 Outbox，连接恢复后自动补投，无需重启服务。Redis 故障时，热榜返回 `503`，不会直接查询 MySQL。队列绑定缺失会使待发送事件阻塞 Relay 队头，需要恢复相应绑定。
 
-## 开发准备
+数据库结构、事务边界和缓存规则见 [数据库设计](docs/GoPulse%20数据库设计.md) 与 [Redis Key 设计](docs/GoPulse%20Redis%20Key%20设计.md)。
 
-源码开发需要 Go 1.26、Node.js 24.20.0 或更新版本、Python 3.12 或更新版本，以及 Git 和 Make。单机容器构建与部署使用 Docker Compose，步骤见 [容器部署说明](deploy/README.md)。仓库不提供压测工具。
+## 配置与部署
 
-1. 自行准备 MySQL、Redis、RabbitMQ 和 Elasticsearch，并创建应用使用的数据库与账号。
-2. 仅在 `.env` 不存在时复制配置示例，避免覆盖已有配置：
+配置优先级为：内置默认值 < 配置文件 < 环境变量。默认读取 `configs/config.yaml`；文件不存在时使用内置默认值，但 HTTP 服务仍必须配置 JWT 密钥。
 
-   ```sh
-   test -f .env || cp .env.example .env
-   ```
+需要修改配置时，先复制示例：
 
-3. 按实际依赖修改 `.env`。示例凭据仅用于本地开发，不得用于生产环境。JWT 密钥至少需要 32 字节；非本地开发和测试环境必须设置 `AUTH_COOKIE_SECURE=true`。
-4. 安装前端依赖：
-
-   ```sh
-   make -C frontend/web install
-   ```
-
-`.env` 已被 Git 忽略。后端只读取进程环境变量，不会自动加载 `.env`。在每个运行后端命令的终端中，从仓库根目录加载配置；包含空格、`$` 或其他 shell 特殊字符的值需按 shell 语法正确引用：
-
-```sh
-set -a
-. ./.env
-set +a
-cd backend/business
+```bash
+cp configs/config.example.yaml configs/config.yaml
 ```
 
-示例使用 `GOPULSE_RUNTIME_MODE=host`，API 和依赖地址必须指向本机回环地址。自行准备容器部署时可使用 `container` 模式：API 监听地址须为未指定地址，依赖主机须为服务 DNS 名称。Worker 和 Indexer 的健康检查地址需要分别配置。
+环境变量使用 `GOPULSE_` 前缀，配置键中的 `.` 替换为 `_`。例如，`app.port` 对应 `GOPULSE_APP_PORT`。
 
-## 数据库与进程
+| 常用配置 | 默认值或要求 |
+|---|---|
+| `GOPULSE_AUTH_JWT_SECRET` | 无默认值，至少 32 字节 |
+| `GOPULSE_APP_PORT` | `8080` |
+| `GOPULSE_MYSQL_HOST` / `GOPULSE_MYSQL_PORT` | `127.0.0.1` / `3306` |
+| `GOPULSE_REDIS_ADDR` | `127.0.0.1:6379` |
+| `GOPULSE_RABBITMQ_URL` | 本地 AMQP 地址，见配置示例 |
+| `GOPULSE_SNOWFLAKE_NODE_ID` | `1`，多实例必须各不相同，范围为 0～1023 |
 
-以下命令在已加载环境变量的 `backend/business/` 目录执行。
+全部配置及约束见 [配置示例](configs/config.example.yaml)。使用其他配置文件时，可执行 `make run CONFIG=/path/to/config.yaml`；迁移命令同样接受 `CONFIG`。
 
-升级已有数据库前，先备份需要保留的数据。迁移 `000021_remove_observability` 会删除三张告警表；降级只能恢复表结构，不能恢复已删除的数据。迁移 `down` 仅用于本地开发，产品数据恢复需要备份与恢复流程。
+构建与部署时需注意：
 
-```sh
-go run ./cmd/migrate validate
-go run ./cmd/migrate status
-go run ./cmd/migrate up
+- `make build` 生成 `bin/gopulse-server` 和 `bin/gopulse-migrate`；`make web-build` 生成 `web/dist/`。Go 服务不托管前端静态文件。
+- 生产环境需由静态文件服务托管前端，并将页面路由回退到 `index.html`。`/api`、`/healthz` 和 `/readyz` 应转发至后端；Vite 开发代理不包含在生产构建中。
+- 经反向代理部署时，需在 `app.trusted_proxies` 中配置可信代理 IP 或 CIDR。默认不信任代理转发头，限流使用直接连接的对端 IP。
+- 从只支持关注事件的旧版本升级时，不能与新增点赞、评论事件的版本混合滚动发布。必须先暂停入口流量、停止全部旧实例，再启动新实例；保留队列、绑定、死信和 Outbox 数据。回滚版本也必须支持这些事件的解码、消费、绑定和可靠投递规则。Feed 队列与绑定同样需要保留。
+
+## 开发与检查
+
+| 命令 | 用途 |
+|---|---|
+| `make help` | 查看可用命令 |
+| `make infra-up` / `make infra-down` | 启动 / 停止本地中间件 |
+| `make infra-logs` | 查看中间件日志 |
+| `make run` | 启动后端 |
+| `make migrate-up` / `make migrate-version` | 执行全部迁移 / 查看迁移版本 |
+| `make test` / `make vet` | 后端测试 / Go 静态检查 |
+| `make build` | 构建后端和迁移工具 |
+| `make web-install` / `make web-dev` | 安装前端依赖 / 启动前端 |
+| `make web-check` | 前端静态检查、组件测试和生产构建 |
+| `make check` | Go 静态检查、Go 测试和 `web-check` |
+
+`make migrate-down` 会回滚全部迁移并删除业务表和数据。仅回滚一步时，使用 `go run ./cmd/migrate -action down -steps 1`；执行前先确认目标数据库。
+
+端到端脚本位于 [scripts/](scripts/)，覆盖通知、互动、关注流、热榜和消息恢复。脚本需要运行中的后端、已完成迁移的 Docker 中间件，以及 `curl` 和 Python 3。脚本会写入测试数据，部分脚本还会修改缓存、消息绑定或停止 RabbitMQ，应在本地测试环境执行。前端开发、组件测试和浏览器检查说明见 [web/README.md](web/README.md)。
+
+## 目录与文档
+
+```text
+cmd/server/          后端入口与后台任务生命周期
+cmd/migrate/         数据库迁移命令
+internal/modules/    user、post、follow、interaction、notification、feed、hot
+internal/auth/       JWT、登录态和登录限流
+internal/outbox/     事务内事件写入
+internal/relay/      事件投递
+internal/infra/      MySQL、Redis、RabbitMQ、日志和雪花 ID
+internal/router/     路由与依赖组装
+internal/middleware/ 鉴权、请求体限制、限流和日志
+configs/             配置示例
+migrations/          数据库迁移文件
+api/openapi.yaml     接口定义
+web/                 React 前端
+scripts/             端到端脚本
+docs/                数据库、缓存和功能设计文档
 ```
 
-首次使用搜索前，在 MySQL 和 Elasticsearch 可用时初始化搜索索引；已有搜索别名时此命令跳过重建：
+业务模块按 `handler`、`service`、`repository` 分层。主键使用雪花 ID，时间统一存储为 UTC；表结构通过迁移管理。
 
-```sh
-go run ./cmd/search-reindex --if-missing
-```
-
-分别在三个终端加载配置并启动进程，使用 Ctrl+C 停止：
-
-| 命令 | 职责 | 默认监听地址 |
-| --- | --- | --- |
-| `go run ./cmd/server` | 业务 API 与 Outbox 分发 | `127.0.0.1:8080` |
-| `go run ./cmd/business-worker` | 消费 RabbitMQ 消息并处理通知 | 健康检查 `127.0.0.1:19102` |
-| `go run ./cmd/search-indexer` | 消费 RabbitMQ 消息并更新 Elasticsearch 索引 | 健康检查 `127.0.0.1:19103` |
-
-进程提供 `/startup`、`/live`、`/health` 和 `/ready` 探针。`/ready` 检查必要依赖。日志通过标准库 `slog` 输出 JSON。
-
-完整业务入口见 [后端说明](backend/README.md)，HTTP 契约见 [OpenAPI](backend/business/api/openapi.yaml)。
-
-## 启动前端
-
-另开终端，在仓库根目录执行：
-
-```sh
-make -C frontend/web dev
-```
-
-默认访问 `http://127.0.0.1:5173`。Vite 从根 `.env` 读取 `FRONTEND_PORT`、`HTTP_PORT` 和 `GOPULSE_API_TARGET`。`GOPULSE_API_TARGET` 留空时，`/api` 代理到 `http://127.0.0.1:${HTTP_PORT:-8080}`。
-
-登录与注册使用后端下发的 HttpOnly 会话 Cookie。部署静态产物时，需自行配置 `/api` 同源代理和前端路由回退。页面、草稿保存和浏览器验证说明见 [前端说明](frontend/web/README.md)。
-
-## 管理员角色
-
-先通过前端注册账号。系统维护者随后在已加载配置的 `backend/business/` 目录中，按该账号的用户 ID 设置初始超级管理员。执行前，将尖括号占位内容替换为实际 ID，并移除尖括号：
-
-```sh
-go run ./cmd/admin-role bootstrap --user-id <已注册用户的ID>
-```
-
-该账号重新登录或刷新页面后，导航会显示“角色管理”，页面地址为 `/admin/roles`。管理员可按完整用户名查找账号，确认后授予或撤销超级管理员权限。普通用户不能访问管理接口，初始超级管理员的权限不能撤销。非初始管理员撤销自己的权限后，页面返回首页。
-
-初始管理员设置与日常角色管理的区别、接口和审计规则见 [后端角色管理说明](backend/README.md#管理员角色)。
-
-## 验证与构建
-
-在仓库根目录执行：
-
-```sh
-make ci-tools
-make ci-check MODULE=backend/business
-make ci-test MODULE=backend/business
-make ci-build MODULE=backend/business
-make check MODULE=frontend/web
-make test MODULE=frontend/web
-make build MODULE=frontend/web
-```
-
-`ci-check` 检查 Go 格式、静态分析和 lint；`ci-test` 运行带竞态检测的 Go 测试。前端构建产物位于 `frontend/web/dist/`。这些检查不能代替真实依赖联调。
-
-使用 `make help` 查看入口。协作与提交要求见 [AGENTS.md](AGENTS.md) 和 [贡献说明](CONTRIBUTING.md)，CI 行为见 [CI 与提交规范](tools/ci/CI.md)。
-
-## 当前范围
-
-项目已移除独立管理前端、平台 API、插件管理、Monitor、Marshaller、Kafka、VictoriaMetrics、日志与事件查询、告警、指标埋点与采集接口，以及 OpenTelemetry 追踪。业务进程保留本地结构化日志、健康检查和退出管理。当前角色管理页面属于 `frontend/web/`，不依赖已移除的管理平台。历史迁移编号保持不变。
+- [接口定义](api/openapi.yaml)
+- [前端说明](web/README.md)
+- [数据库设计](docs/GoPulse%20数据库设计.md)
+- [Redis Key 设计](docs/GoPulse%20Redis%20Key%20设计.md)
+- [提交约定](COMMIT_CONVENTION.md)
