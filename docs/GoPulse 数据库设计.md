@@ -1,0 +1,307 @@
+# GoPulse 数据库设计（基线功能）
+
+> MySQL 8.4，存储引擎 InnoDB，字符集 utf8mb4。
+
+## 表总览
+
+共 8 张表：7 张业务表和 1 张事务发件箱表。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+
+| 表名 | 作用 |
+|---|---|
+| `users` | 用户账号与资料 |
+| `posts` | 帖子与互动计数 |
+| `follows` | 有效关注关系 |
+| `post_likes` | 有效点赞关系 |
+| `post_collects` | 有效收藏关系 |
+| `comments` | 一级评论 |
+| `notifications` | 通知明细与已读状态 |
+| `outbox_events` | 待投递和已投递的业务事件 |
+
+## 1. users — 用户
+
+```sql
+CREATE TABLE users (
+  id            BIGINT UNSIGNED NOT NULL COMMENT '用户ID（雪花ID）',
+  username      VARCHAR(32)     NOT NULL COMMENT '登录名，唯一',
+  password_hash VARCHAR(100)    NOT NULL COMMENT 'bcrypt 哈希，永不存明文',
+  nickname      VARCHAR(32)     NOT NULL COMMENT '昵称，展示用',
+  avatar_url    VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '头像地址',
+  bio           VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '个人简介',
+  status        TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 禁用',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
+```
+
+- `username` 是唯一登录名，`uk_username` 防止重名；`nickname` 是可重复的展示昵称。
+- `password_hash` 保存 bcrypt 哈希；`avatar_url` 和 `bio` 保存展示资料。
+- `status`：0 正常，1 禁用；该字段不是删除标记，基线没有注销状态。
+
+## 2. posts — 帖子
+
+```sql
+CREATE TABLE posts (
+  id            BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '作者ID',
+  content       VARCHAR(2000)   NOT NULL DEFAULT '' COMMENT '正文',
+  like_count    INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '点赞数（冗余）',
+  comment_count INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '评论数（冗余）',
+  collect_count INT UNSIGNED    NOT NULL DEFAULT 0 COMMENT '收藏数（冗余）',
+  status        TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 已删除',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_user (user_id, id) COMMENT '某人的帖子列表',
+  KEY idx_created (created_at) COMMENT '热榜按时间窗口取数'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子表';
+```
+
+- `user_id` 关联作者 `users.id`；`content` 保存纯文本正文。
+- `like_count`、`comment_count`、`collect_count` 是当前有效互动的冗余计数，也是互动计数的权威来源。
+- `status`：0 正常，1 已删除；帖子保留原记录，读取列表只展示正常帖子。
+- `created_at` 保存帖子雪花 ID 对应的 UTC 毫秒时间；`updated_at` 随行更新，计数变化也会更新它，不能将其解释为仅有正文编辑时变化。
+- `idx_user(user_id, id)` 支撑作者帖子列表；`idx_created(created_at)` 支撑热榜时间窗口筛选。
+
+## 3. follows — 关注关系
+
+```sql
+CREATE TABLE follows (
+  id          BIGINT UNSIGNED NOT NULL,
+  follower_id BIGINT UNSIGNED NOT NULL COMMENT '关注者（粉丝）ID',
+  followee_id BIGINT UNSIGNED NOT NULL COMMENT '被关注者ID',
+  created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_pair (follower_id, followee_id) COMMENT '防重复关注 / 存在性判断',
+  KEY idx_follower (follower_id, id) COMMENT '关注列表，按关系ID倒序分页',
+  KEY idx_followee (followee_id, id) COMMENT '粉丝列表 / 发帖扇出分页'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='关注关系表';
+```
+
+- `follower_id` 关联关注者，`followee_id` 关联被关注者，均对应 `users.id`。
+- 一行表示一条有效关注；取消关注物理删除，重新关注建立新记录。
+- `uk_pair` 保证同一关注关系唯一，并支撑关系存在性判断和当前关注集合查询。
+- `idx_follower(follower_id, id)` 支撑关注列表；`idx_followee(followee_id, id)` 支撑粉丝列表和扇出分页。两种列表均可按关系 ID 倒序翻页。
+
+## 4. post_likes — 点赞记录
+
+```sql
+CREATE TABLE post_likes (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '点赞人',
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_post (user_id, post_id) COMMENT '同一人只能赞一次',
+  KEY idx_user (user_id, id) COMMENT '我赞过的帖子，按时间倒序分页',
+  KEY idx_post (post_id) COMMENT '帖子的点赞列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子点赞表';
+```
+
+- `user_id` 关联点赞者，`post_id` 关联帖子；一行表示一条有效点赞。
+- 取消点赞物理删除，重新点赞建立新记录；`uk_user_post` 保证同一用户最多保留一条有效点赞关系。
+- `idx_user(user_id, id)` 支撑用户点赞列表；`idx_post(post_id)` 支撑帖子的点赞人列表。
+
+## 5. post_collects — 收藏记录
+
+```sql
+CREATE TABLE post_collects (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '收藏人',
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '帖子ID',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_post (user_id, post_id) COMMENT '同一人只能收藏一次',
+  KEY idx_user (user_id, id) COMMENT '我的收藏，按时间倒序分页',
+  KEY idx_post (post_id) COMMENT '帖子的收藏列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子收藏表';
+```
+
+- `user_id` 关联收藏者，`post_id` 关联帖子；一行表示一条有效收藏。
+- 取消收藏物理删除，重新收藏建立新记录；`uk_user_post` 保证同一用户最多保留一条有效收藏关系。
+- `idx_user(user_id, id)` 支撑用户收藏列表；`idx_post(post_id)` 支撑帖子的收藏人列表。
+
+## 6. comments — 评论
+
+```sql
+CREATE TABLE comments (
+  id         BIGINT UNSIGNED NOT NULL,
+  post_id    BIGINT UNSIGNED NOT NULL COMMENT '所属帖子',
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '评论人',
+  content    VARCHAR(1000)   NOT NULL COMMENT '评论内容',
+  status     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 正常 1 已删除',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_post (post_id, id) COMMENT '帖子的评论列表',
+  KEY idx_user (user_id, id) COMMENT '某人的评论列表'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论表';
+```
+
+- `post_id` 关联帖子，`user_id` 关联评论者；基线只保存一级评论，没有父评论或回复字段。
+- `status`：0 正常，1 已删除；删除后保留原记录，只有正常评论计入 `posts.comment_count`。
+- `idx_post(post_id, id)` 支撑帖子评论列表，按评论 ID 正序展示；`idx_user(user_id, id)` 支撑用户评论列表。
+
+## 7. notifications — 通知
+
+```sql
+CREATE TABLE notifications (
+  id          BIGINT UNSIGNED NOT NULL COMMENT '复用通知类outbox事件ID，重投不变',
+  receiver_id BIGINT UNSIGNED NOT NULL COMMENT '接收者ID（被赞/被评论/被关注的人）',
+  actor_id    BIGINT UNSIGNED NOT NULL COMMENT '触发者ID',
+  type        TINYINT UNSIGNED NOT NULL COMMENT '1 点赞 2 评论 3 关注',
+  post_id     BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关帖子，可为 0',
+  comment_id  BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关评论，可为 0',
+  is_read     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 未读 1 已读',
+  created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_receiver_read (receiver_id, is_read, id) COMMENT '未读列表 / 未读数',
+  KEY idx_receiver (receiver_id, id) COMMENT '全部通知，按时间倒序'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通知表';
+```
+
+- `id` 复用通知类 outbox 事件 ID，同一事件重投沿用同一主键。基线每个通知事件只有一个接收者，主键即可作为去重约束。
+- `receiver_id`、`actor_id` 分别关联接收者和触发者；`type`：1 点赞，2 评论，3 关注。
+- `post_id = 0` 表示没有关联帖子，`comment_id = 0` 表示没有关联评论；0 是无关联的占位值。
+- `is_read`：0 未读，1 已读；通知保留明细，不因取消点赞、取消关注或删除评论而撤回。
+- 写入使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id`：重复投递命中主键时不做任何修改，因此既不会产生重复行，也不会把已读改回未读、不会改写 `created_at`。
+- `created_at` 保存事件创建时间；通知 ID 排序表示事件顺序，不表示异步通知实际入库顺序。
+- `idx_receiver_read(receiver_id, is_read, id)` 支撑接收者未读筛选和计数；`idx_receiver(receiver_id, id)` 支撑全部通知倒序分页。
+
+## 8. outbox_events — 事务发件箱
+
+```sql
+CREATE TABLE outbox_events (
+  id         BIGINT UNSIGNED NOT NULL COMMENT '事件ID；作为MQ消息ID，通知类事件复用为通知ID',
+  type       VARCHAR(32)     NOT NULL COMMENT 'post_created/like_created/comment_created/follow_created',
+  payload    JSON            NOT NULL COMMENT '事件数据；所有ID以十进制字符串保存',
+  status     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 待发送 1 已发送',
+  created_at DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  sent_at    DATETIME(3)     NULL,
+  PRIMARY KEY (id),
+  KEY idx_status (status, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='事务发件箱';
+```
+
+- `id` 是稳定事件 ID，同时作为 MQ `message_id`；通知类事件还复用为 `notifications.id`。
+- `type` 标识事件类型；`payload` 保存消费所需的稳定业务数据，ID 使用十进制字符串，`published_at_ms` 使用毫秒时间戳。
+- `status`：0 待发送，1 已发送。已发送表示 RabbitMQ 已确认接收，不表示消费者已完成处理。
+- `created_at` 是事件创建时间；`sent_at` 是收到投递确认后的发送完成时间，待发送记录为 NULL。
+- `idx_status(status, id)` 支撑按事件 ID 获取待发送记录。已发送记录保留 7 天后物理清理，待发送记录不按时间清理。
+
+| type | 含义 | payload 必需字段 |
+|---|---|---|
+| `post_created` | 帖子创建 | `post_id`、`actor_id`、`published_at_ms` |
+| `like_created` | 对另一位用户的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
+| `comment_created` | 对另一位用户的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
+| `follow_created` | 新增关注 | `actor_id`（关注者）、`receiver_id`（被关注者） |
+
+### 事件写入时机与事务边界
+
+业务行与事件行必须在同一个 `*sql.Tx` 内提交，任一语句失败都回滚；不能出现“业务行已写入但没有事件”或“事件已写入但业务行不存在”。事务内固定顺序为“业务行 → 计数行 → outbox 行 → 计数回读”，各模块保持同一顺序，避免交叉持锁。
+
+| 操作 | 同一事务内的写入 | 事件 |
+|---|---|---|
+| 发帖 | `INSERT posts` → `INSERT outbox_events` | `post_created` |
+| 首次关注 | 校验 `users` → `INSERT follows` → `INSERT outbox_events` | `follow_created` |
+| 重复关注 | `INSERT follows` 触发 1062，确认目标关系存在后回滚 | 无 |
+| 取关 | 单条 `DELETE follows`，不需要显式事务 | 无 |
+| 首次点赞 | `INSERT post_likes` → `UPDATE posts.like_count+1` → `INSERT outbox_events` → `SELECT like_count ... FOR SHARE` | `like_created`（作者不是自己时） |
+| 重复点赞 | `INSERT` 触发 1062 → `FOR SHARE` 确认关系存在 → 当前读校验目标可见性并读取 `like_count` → 回滚 | 无 |
+| 取消点赞 | `DELETE post_likes` → 影响 1 行时 `UPDATE like_count-1` → `SELECT like_count ... FOR SHARE` | 无 |
+| 首次收藏 | `INSERT post_collects` → `UPDATE posts.collect_count+1` → `SELECT collect_count ... FOR SHARE` | 无 |
+| 重复收藏 | `INSERT` 触发 1062 → `FOR SHARE` 确认关系存在 → 当前读校验目标可见性并读取 `collect_count` → 回滚 | 无 |
+| 取消收藏 | `DELETE post_collects` → 影响 1 行时 `UPDATE collect_count-1` → `SELECT collect_count ... FOR SHARE` | 无 |
+| 发表评论 | `INSERT comments` → `UPDATE posts.comment_count+1` → `INSERT outbox_events` → `SELECT comment_count ... FOR SHARE` | `comment_created`（作者不是自己时） |
+
+- 事件 ID 单独生成雪花 ID，不复用帖子 ID、关系 ID 或评论 ID；该 ID 之后作为 MQ `message_id` 与 `notifications.id`，必须唯一且重投不变。
+- `payload` 中所有 ID 使用十进制字符串，不带前导零、不做 20 位补零；`published_at_ms` 是 JSON 数字，等于 `posts.created_at.UnixMilli()`，即帖子 ID 的毫秒时间；`like_created` 与 `comment_created` 不需要 `published_at_ms`。
+- 写入时 `status = 0`、`sent_at = NULL`，`created_at` 与对应业务行的时间一致。
+- 事件由 `internal/outbox` 统一序列化与写入，业务模块只构造类型与 payload，不手写 outbox SQL。
+- `tx.Commit()` 返回错误时结果可能未知：数据库可能已提交，`Rollback()` 也无法撤销已提交的事务，不能据此认定业务行与事件未落库；接口对此返回 `503`。
+- 重复关注依赖 `uk_pair`：捕获 1062 后，在原事务中使用当前读确认目标关系存在，再回滚事务并返回成功，不产生重复事件。目标关系不存在时保留写入错误（例如主键冲突），接口返回 `503`。
+- 取关物理删除关系，基线没有 `follow_deleted` 事件类型，因此取关不写 outbox，已产生的通知也不撤回。
+
+#### 互动计数维护
+
+- `posts.like_count`、`comment_count`、`collect_count` 是互动计数的唯一权威来源：不引入 Redis 计数、分桶表或异步回写，关系行/评论行与计数在同一事务内修改。
+- 增加方向附带 `status = 0` 条件：目标帖子在事务内被软删除时影响 0 行，整个事务回滚并返回 `404`，不产生“已点赞但帖子已删除”的关系行。
+- 减少方向（取消点赞、取消收藏）只要求 `posts` 行存在，不校验 `status`：帖子被软删除后仍可取消，避免关系残留；语句附带 `like_count > 0` / `collect_count > 0` 守卫，避免 `INT UNSIGNED` 下溢报错。
+- 重复点赞、重复收藏与删除未命中关系的分支没有计数更新，必须用 `FOR SHARE` 当前读读取计数（重复 `PUT` 还须 `JOIN users` 与 `p.status = 0` 再次校验目标可见性），不能依赖普通 `SELECT` 的一致性快照。
+- 计数变化会触发 `posts.updated_at` 的 `ON UPDATE CURRENT_TIMESTAMP(3)`，因此点赞也会刷新 `updated_at`；客户端不能把 `updated_at` 解释为“正文被编辑”。
+- 人工改库导致计数与关系不一致时不做校正任务；守卫使下溢不写入，残留偏差接受，后续由数据修复脚本处理。
+
+#### 互动事件约定
+
+| type | 触发时机 | payload |
+|---|---|---|
+| `like_created` | 对**另一位用户**的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
+| `comment_created` | 对**另一位用户**的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
+
+- `receiver_id` 是帖子作者，`actor_id` 是互动发起人；两者相等时不写事件，因为通知没有接收对象。
+- 点赞自己的帖子、评论自己的帖子允许，但不写事件；收藏没有对应事件类型，收藏与取消收藏都不写 outbox。
+- 取消点赞不写事件（基线没有 `like_deleted`），已产生的通知不撤回；重新点赞视为新关系，写新事件与新通知。
+
+## 9. 事件投递与通知消费
+
+```text
+outbox_events (status = 0)
+   ↓ relay：SELECT ... WHERE status = 0 ORDER BY id LIMIT relay.batch_size
+exchange gopulse.events (topic, durable)
+   ↓ routing key = follow_created / like_created / comment_created
+queue gopulse.notifications (durable, 带死信参数)
+   ↓ 正向 confirm 且未被退回 → UPDATE outbox_events SET status = 1, sent_at = ?
+consumer：INSERT notifications ... ON DUPLICATE KEY UPDATE id = id
+   ↓ 无法解析 / payload 非法
+queue gopulse.notifications.dlq
+```
+
+| 环节 | 关键行为 |
+|---|---|
+| relay 取数 | 只取 `status = 0`，按 `id` 升序，走 `idx_status(status, id)`；每批最多 `relay.batch_size` 条 |
+| relay 标记 | 仅当本批消息收到正向 publisher confirm 且未被 `basic.return` 退回时，才把对应 ID 更新为 `status = 1` 并写入 `sent_at` |
+| 退回处理 | 被退回的事件保持 `status = 0`，下一轮重新投递；无法与批次对应时整批不标记 |
+| 消费写入 | 以事件 ID 为主键幂等插入，重复投递不改变已有行 |
+| 失败处理 | 暂时错误 nack 后重新入队并指数退避；不可重试的错误 reject 进死信队列 |
+
+- 通知队列绑定三类事件：`follow_created` → `notifications.type = 3`，`like_created` → `1`（写 `post_id`），`comment_created` → `2`（写 `post_id` 与 `comment_id`）。绑定可增量声明，已有队列不需要删除重建。
+- 四类事件的 `mandatory` 均为 `true`（无绑定或队列缺失时消息被退回，不标记已发送）；`post_created` 绑定 Feed 队列，其余三类绑定通知队列。因此运行中删除对应队列绑定不会丢失事件，恢复绑定后会自动补投；缺失绑定期间待发送事件会占用 relay 队头。
+- 消费端兜底：`actor_id == receiver_id` 的事件直接 ack，不写通知；正常链路不会产生这类事件。
+- 投递是**至少一次**语义：标记前进程崩溃会导致重发，`status = 1` 只表示 RabbitMQ 已确认接收，不表示消费者已处理完成。幂等由 `notifications` 的主键保证。
+- 消费端在一次订阅内按 `notification.consumer.prefetch` 限制未确认消息数；订阅因连接或 channel 关闭而失效时不确认旧投递，由 broker 重新投递。
+- RabbitMQ 不可用时互动与关注接口仍返回成功，事件留在 `outbox_events` 等待投递，恢复后自动补投，不需要重启服务。
+- 发布顺序：新增事件类型不能与旧消费者并存。必须暂停入口流量、停止全部旧实例（HTTP、消费者与 relay）后再启动新实例；回滚版本也必须保留两类新事件的解码、消费、绑定与 `mandatory` 规则。
+- 已发送记录的保留与清理仍不在本次范围：`status = 1` 的行会持续累积，后续按 `sent_at` 定期物理清理，待发送记录不按时间清理。
+
+## 10. Feed 候选与读取
+
+本次不为 Feed 建表或新增迁移。Feed 业务数据的权威来源仍是 `follows`、`posts` 与 `users`；Redis 中只有最多 500 条候选 ID 与就绪标记，可从 MySQL 重建。
+
+- `post_created` 不再在 exchange 处丢弃：relay 以 `mandatory = true` 投递到独立队列 `gopulse.feed`，Feed 消费者按 `follows.idx_followee(followee_id, id)` 分页取粉丝并扇出到各粉丝的 Redis 收件箱。消费者不读帖子正文。
+- 收件箱懒重建查询当前用户关注关系内、`posts.status = 0` 且作者行存在的最新 500 条帖子：
+
+```sql
+SELECT p.id, p.created_at
+FROM follows f
+JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
+JOIN users u ON u.id = p.user_id
+WHERE f.follower_id = ?
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT 500
+```
+
+- 读取页面时按候选 ID 批量补全帖子与作者，并通过 `JOIN follows` 再校验当前关注关系，`JOIN users` 要求作者行存在，`posts.status = 0` 要求帖子未删除；不按 `users.status` 过滤，与帖子详情/列表保持一致。
+- 双键游标使用 `(posts.created_at 毫秒时间, posts.id)` 降序的排他上界；`created_at` 等于帖子雪花 ID 的毫秒时间，因此与 Redis member 的补零帖子 ID 排序一致。MySQL 降级分页先按当前关注关系与正常帖子确定最新 500 条候选窗口，再应用游标与 limit。
+- 历史 `post_created` 事件不回放；仍处于待发送状态的事件在 Feed 拓扑存在后会投递，已发送事件覆盖的帖子由首次读取或失效后的懒重建补齐。
+
+## 11. 热榜
+
+本次不为热榜建表或新增索引，也不修改 `000001_init`。热榜的权威数据是 `posts` 与 `users`；Redis 中只有最近 24 小时 Top100 的候选 ID、热度 score 与就绪标记，可从 MySQL 重建。
+
+- 热度取 `posts.like_count`、`comment_count`、`collect_count` 当前值，按 `(like_weight*like_count + comment_weight*comment_count + collect_weight*collect_count) / (帖龄小时 + smoothing_hours)^exponent` 计算；默认权重 1/3/2、平滑项 2 小时、指数 1.2。取消互动后的净计数直接反映在下一次物化结果中，不需要事件历史或小时桶。
+- 物化候选查询按 `posts.idx_created(created_at)` 筛选最近 24 小时，再 `JOIN users` 要求作者行存在，并过滤 `posts.status = 0`；不按 `users.status` 过滤，与帖子详情、列表和 Feed 的可见性约定一致。窗口按 `reference_time - 24h` 确定，`created_at` 晚于参考时间（时钟偏差）的帖子按帖龄 0 处理并保留。
+- 查询按 `score DESC, posts.id DESC` 取 Top100；同分按帖子 ID 倒序，对应 Redis ZSet member 的 20 位补零字典序倒序。本计划不新增预聚合表、小时桶或物化视图，窗口扫描与计算排序是每 5 分钟一次的低频成本。
+- 读取时按快照候选 ID 批量 `JOIN users` 并过滤 `posts.status = 0` 补全帖子与作者；候选被过滤后继续取后续候选补足 `limit`，读取不修改 MySQL 数据。
+- 读 miss 或不等待锁时直接使用同一候选范围与公式查询 MySQL 当前 Top `limit`，不写数据库；定时 worker 与读取回源仅在 Redis 中重建榜单快照，不改变帖子与互动计数。

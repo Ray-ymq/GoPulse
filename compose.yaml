@@ -1,0 +1,86 @@
+# GoPulse 本地开发中间件编排
+name: gopulse
+
+services:
+  redis:
+    image: redis:8.2-alpine
+    container_name: gopulse-redis
+    restart: "no"
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  mysql:
+    image: mysql:8.4
+    container_name: gopulse-mysql
+    restart: "no"
+    environment:
+      MYSQL_ROOT_PASSWORD: root123456
+      MYSQL_DATABASE: gopulse
+      MYSQL_USER: gopulse
+      MYSQL_PASSWORD: gopulse123456
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --max-connections=500
+      - --slow-query-log=1
+      - --long-query-time=0.2
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    container_name: gopulse-rabbitmq
+    hostname: gopulse-rabbitmq
+    restart: "no"
+    environment:
+      RABBITMQ_DEFAULT_USER: gopulse
+      RABBITMQ_DEFAULT_PASS: gopulse123456
+      RABBITMQ_DEFAULT_VHOST: gopulse
+      TZ: UTC
+    ports:
+      - "5672:5672" # AMQP
+      - "15672:15672" # 管理台
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  mysql-data:
+    name: gopulse-mysql-data
+  redis-data:
+    name: gopulse-redis-data
+  rabbitmq-data:
+    name: gopulse-rabbitmq-data

@@ -1,0 +1,15 @@
+{
+  "name": "gopulse",
+  "version": "0.0.0",
+  "private": true,
+  "description": "提交信息校验工具链，仅用于开发阶段，不参与 Go 构建",
+  "scripts": {
+    "prepare": "husky",
+    "commitlint": "commitlint"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^19.5.0",
+    "@commitlint/config-conventional": "^19.5.0",
+    "husky": "^9.1.6"
+  }
+}

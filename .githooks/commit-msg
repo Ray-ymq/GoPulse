@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-
-task_root=$(git rev-parse --show-toplevel)
-python3 "$task_root/tools/ci/commits.py" --repo "$task_root" --message-file "$1"
-python3 "$task_root/tools/ci/versions.py" check --repo "$task_root" --message-file "$1" --staged
-exec python3 "$task_root/tools/ci/branches.py" check --repo "$task_root"

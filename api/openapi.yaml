@@ -1,0 +1,1962 @@
+openapi: 3.1.0
+info:
+  title: GoPulse API
+  version: 0.7.0
+  description: |
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动、热榜、通知与 Feed 接口，
+    业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
+  contact:
+    name: GoPulse
+servers:
+  - url: http://localhost:8080
+    description: 本地后端
+  - url: http://localhost:3000
+    description: 本地前端（Vite 代理）
+tags:
+  - name: health
+    description: 服务检查
+  - name: auth
+    description: 注册、登录与登出
+  - name: user
+    description: 当前用户资料
+  - name: post
+    description: 发帖、帖子详情与列表
+  - name: follow
+    description: 关注与取关
+  - name: interaction
+    description: 点赞、收藏、评论与我赞过/我收藏
+  - name: notification
+    description: 通知列表、未读数与已读标记
+  - name: feed
+    description: 当前用户的关注 Feed
+  - name: hot
+    description: 全站热榜
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: 存活检查
+      description: 进程能处理请求即返回成功，不检查外部依赖。
+      operationId: getLiveness
+      security: []
+      responses:
+        '200':
+          description: 服务存活
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LivenessResponse'
+  /readyz:
+    get:
+      tags: [health]
+      summary: 依赖检查
+      description: 并发探测 MySQL、Redis、RabbitMQ，任一依赖不可用即返回 503。
+      operationId: getReadiness
+      security: []
+      responses:
+        '200':
+          description: 全部依赖可用
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: 至少一个依赖不可用
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessFailureResponse'
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: 注册账号
+      description: |
+        创建账号，成功返回用户资料，不自动登录，需要再调用登录接口。
+
+        - `username`：去除首尾空白并转为小写后必须匹配 `^[a-z0-9_]{3,32}$`。
+        - `password`：长度 8～72 个 UTF-8 字节，不去除空白、不截断、不改写字符。
+        - `nickname`：可选，省略时使用处理后的 `username`；去除首尾空白后 1～32 个字符。
+
+        请求体上限默认 16 KiB（`auth.max_body_bytes`），超限返回 `413`。
+        注册按来源 IP 限流（默认每个窗口 5 次），超限返回 `429`。
+        限流与请求体检查都在访问 MySQL、执行 bcrypt 之前完成。
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: 注册成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: 登录
+      description: |
+        校验账号密码并创建登录态，返回 JWT 与用户资料。
+
+        - 用户名不存在或密码错误统一返回 `401`，文案相同。
+        - 密码正确但账号禁用返回 `403`。
+        - 登录按来源 IP（默认 30 次/窗口）与处理后的用户名（默认 10 次/窗口）分别限流，
+          超限返回 `429` 并在 `Retry-After` 中给出窗口剩余秒数。
+
+        `expires_in` 是返回时距离 JWT 过期的剩余秒数，不会大于实际剩余有效期。
+        同一用户可同时保留多个登录态，每次登录生成新的 `jti`。
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出
+      description: |
+        删除当前 JWT 对应的 session，其他 Token 的登录态不受影响。
+        只校验 JWT，不校验 session：Token 仍有效时重复登出同样返回成功。
+        登出后使用旧 Token 访问受保护接口返回 `401`。
+      operationId: logout
+      responses:
+        '200':
+          description: 登出成功，不返回 data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me:
+    get:
+      tags: [user]
+      summary: 获取当前用户资料
+      description: 校验 JWT、Redis session 与账号状态后返回当前用户资料。
+      operationId: getCurrentUser
+      responses:
+        '200':
+          description: 当前用户资料
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      tags: [user]
+      summary: 编辑当前用户资料
+      description: |
+        部分更新，未提供的字段保持原值，至少提供一个可编辑字段。
+
+        - `nickname`：去除首尾空白后 1～32 个字符，不能清空。
+        - `avatar_url`：最多 255 个字符，非空时必须是带主机名的 HTTP(S) 绝对地址；空字符串表示清空。
+        - `bio`：最多 255 个字符；空字符串表示清空。
+
+        字段值为 `null`、类型错误或包含未定义字段时返回 `400`。
+        不接受客户端指定用户 ID，也不能修改 `username`、`password_hash`、`status` 与时间字段。
+        提交与原值相同的资料同样返回成功。
+        请求体上限默认 16 KiB，先做请求体检查再进入鉴权。
+      operationId: updateCurrentUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: 更新后的用户资料
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts:
+    post:
+      tags: [post]
+      summary: 发帖
+      description: |
+        创建帖子，返回帖子对象（含作者与互动计数），成功返回 `200`。
+
+        - `content`：必填，去除首尾 Unicode 空白后 1～2000 个 Unicode 码点，不得包含 NUL（U+0000）。
+          正文按纯文本保存：不做 HTML 转义、不解析 Markdown、不合并内部空白与换行；
+          长度按码点计算，组合 emoji 可能占用多个码点。
+        - 作者 ID 只来自鉴权上下文，不接受请求体或查询参数指定。
+        - `created_at` 取帖子 ID 的毫秒时间，`updated_at` 与之相同；新帖 `status = 0`，
+          三个互动计数均为 `0`，响应不包含 `status`。
+        - 请求体上限默认 32 KiB（`post.max_body_bytes`）。请求体检查在鉴权之前完成，
+          超限返回 `413`，不查 session、不访问 MySQL；未登录但请求体超限同样返回 `413`。
+        - 提交报错返回 `503`，此时结果可能未知：帖子与事件可能已落库，
+          客户端重试可能创建重复帖子。未收到成功响应时请先确认再重试。
+      operationId: createPost
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+      responses:
+        '200':
+          description: 创建成功，返回帖子对象
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [post]
+      summary: 最新帖子列表
+      description: |
+        按帖子 ID 倒序返回可见帖子，使用游标分页，不使用 `OFFSET`，不返回总数。
+
+        - `limit`：省略时取 `post.page.default_limit`（默认 20），必须是 1～`post.page.max_limit`
+          （默认 50）的整数，越界返回 `400`。
+        - `cursor`：省略表示第一页；非空时必须是正十进制整数，作为 `id < cursor` 的边界，
+          不校验该 ID 是否存在；客户端原样回传 `next_cursor` 即可。
+        - 查询时多取一条判断是否还有下一页；已到末页时 `next_cursor` 为 `null`。
+        - `items` 为空时返回 `[]`，不是 `null`。
+        - 只返回 `status = 0` 的帖子；作者被禁用不影响其历史帖子的可见性。
+        - 可见帖子集合不变时，沿服务端返回的游标完整翻页不重复、不遗漏。并发写入下不保证
+          各页来自同一快照：ID 大于等于当前游标的新提交帖子不会进入后续页，延迟提交的帖子
+          可能被本轮翻页遗漏，客户端可重新从第一页读取。
+      operationId: listPosts
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}:
+    get:
+      tags: [post]
+      summary: 帖子详情
+      description: |
+        返回帖子与作者信息。只返回 `status = 0` 的帖子：已删除与不存在同样返回 `404`，
+        不区分具体原因；作者行缺失时同样按 `404` 处理。响应不包含 `status`。
+      operationId: getPost
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 帖子详情
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/posts:
+    get:
+      tags: [post]
+      summary: 某人的帖子列表
+      description: |
+        返回指定用户的可见帖子，结构与参数同全局列表，查询走 `idx_user(user_id, id)`。
+
+        - 作者不存在时返回 `404`，避免把无效 ID 当成空列表。
+        - 只返回该作者 `status = 0` 的帖子；作者被禁用不影响历史帖子的可见性。
+        - 路径参数不接受 `me`，读取自己的帖子请使用自己的用户 ID。
+      operationId: listUserPosts
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 该作者的帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/follow:
+    put:
+      tags: [follow]
+      summary: 关注用户
+      description: |
+        关注目标用户，幂等：重复关注返回 `200`，不新增关系、不重复写事件。
+
+        - 关注者 ID 只来自鉴权上下文，目标用户 ID 来自路径参数。
+        - 不能关注自己：目标 ID 等于当前用户 ID 时返回 `400`。
+        - 目标用户必须存在且未被禁用，不存在与已禁用统一返回 `404`。
+        - 关注关系由唯一索引 `uk_pair(follower_id, followee_id)` 约束，并发重复关注只有一个
+          请求写入关系与 `follow_created` 事件。
+        - 本次不返回关注计数。
+      operationId: followUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 关注成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [follow]
+      summary: 取关用户
+      description: |
+        删除关注关系，幂等：关系不存在、重复取关都返回 `200`，`following` 为 `false`。
+
+        - 不查询目标用户的存在性与状态：目标已禁用或不存在时仍执行删除。
+        - 取关物理删除关系，不写任何事件，已产生的通知也不撤回。
+        - 取关后重新关注视为新关系，会写入新的事件与新通知。
+      operationId: unfollowUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 取关成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}/like:
+    put:
+      tags: [interaction]
+      summary: 点赞
+      description: |
+        对帖子点赞，幂等：重复点赞返回 `200`、`liked` 为 `true`，本次请求不修改计数、
+        不新增关系、不写事件。
+
+        - 点赞人 ID 只来自鉴权上下文，不接受请求体或查询参数指定。
+        - 目标帖子必须存在、`status = 0` 且作者行存在，否则返回 `404`，不区分具体原因；
+          作者被禁用不影响其帖子的可互动性。
+        - 允许点赞自己的帖子，但不产生通知事件。
+        - 首次点赞在同一事务内写入 `post_likes`、`posts.like_count + 1` 与 `like_created` 事件；
+          返回的 `like_count` 是事务内当前读取得的最新值，包含本次修改。
+        - 取消后重新点赞视为新关系，会写新事件与新通知。
+        - 计数变化会刷新 `posts.updated_at`，客户端不能把 `updated_at` 解释为正文被编辑。
+        - 锁等待超时或死锁返回 `503`；`PUT` 幂等，客户端可安全重试。
+      operationId: likePost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 点赞成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LikeStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [interaction]
+      summary: 取消点赞
+      description: |
+        取消点赞，幂等：未点赞或重复取消都返回 `200`、`liked` 为 `false`，计数不变。
+
+        - 只要求 `posts` 行存在，不校验 `status`：帖子被软删除后仍可取消，避免关系残留。
+        - 关系不存在时不再减少计数，`posts` 行不存在时返回 `404`。
+        - 减少计数附带 `like_count > 0` 守卫，不会因 `INT UNSIGNED` 下溢报错。
+        - 取消点赞不写事件，已产生的通知也不撤回。
+      operationId: unlikePost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 取消成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LikeStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}/collect:
+    put:
+      tags: [interaction]
+      summary: 收藏
+      description: |
+        收藏帖子，幂等：重复收藏返回 `200`、`collected` 为 `true`，计数不变。
+
+        - 目标校验、`updated_at` 刷新与点赞一致；允许收藏自己的帖子。
+        - 收藏没有对应的事件类型：收藏与取消收藏都不写 outbox，也不产生通知。
+        - 首次收藏在同一事务内写入 `post_collects` 与 `posts.collect_count + 1`。
+      operationId: collectPost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 收藏成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [interaction]
+      summary: 取消收藏
+      description: |
+        取消收藏，幂等：未收藏或重复取消都返回 `200`、`collected` 为 `false`，计数不变。
+
+        - 只要求 `posts` 行存在，不校验 `status`；`posts` 行不存在时返回 `404`。
+        - 减少计数附带 `collect_count > 0` 守卫，不会下溢。
+      operationId: uncollectPost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 取消成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}/comments:
+    post:
+      tags: [interaction]
+      summary: 发表评论
+      description: |
+        发表一级评论，返回评论对象与写入后的帖子评论数，成功返回 `200`。
+
+        - `content`：必填，去除首尾 Unicode 空白后 1～1000 个 Unicode 码点，不得包含 NUL；
+          `null` 与缺少字段返回同一条参数错误。正文按纯文本保存：不做 HTML 转义、
+          不解析 Markdown、不合并内部空白与换行。
+        - 目标帖子必须存在、`status = 0` 且作者行存在，否则返回 `404`；允许评论自己的帖子。
+        - 评论 ID 使用雪花 ID，`created_at` 取该 ID 的毫秒时间（UTC），
+          使 `created_at` 与“按评论 ID 正序”严格一致；新评论 `status = 0`。
+        - 在同一事务内写入 `comments`、`posts.comment_count + 1` 与 `comment_created` 事件
+          （作者不是自己时）。本次不提供编辑与删除，因此评论数只增不减。
+        - **评论不幂等**：重复提交会创建两条评论与两条通知。提交报错返回 `503` 时结果可能未知，
+          评论可能已创建，请先确认再重试。
+        - 请求体上限默认 16 KiB（`interaction.max_body_bytes`），检查在鉴权之前完成：
+          超限返回 `413`，不查 session、不访问 MySQL；未登录但请求体超限同样返回 `413`。
+      operationId: createComment
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommentRequest'
+      responses:
+        '200':
+          description: 评论创建成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateCommentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [interaction]
+      summary: 评论列表
+      description: |
+        按评论 ID 正序返回可见评论，使用游标分页，不使用 `OFFSET`，不返回总数。
+
+        - 只返回 `status = 0` 的评论；作者行缺失的评论不返回。
+        - 所属帖子不可见（不存在、已删除或作者行缺失）时返回 `404`，与帖子详情一致。
+        - `limit`：省略时取 `interaction.page.default_limit`（默认 20），必须是
+          1～`interaction.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        - `cursor`：评论 ID，省略表示第一页；非空时必须是正十进制整数，作为 `c.id > cursor`
+          的边界。沿服务端返回的游标续读不会重复返回同一评论 ID。
+        - 并发漏读边界：雪花 ID 在事务提交前生成。若评论 `100` 尚未提交而 `101`、`102` 已提交，
+          客户端以 `limit=1` 读到 `101` 并取得游标后，即使 `100` 随后提交，
+          后续 `id > 101` 的查询也不会返回它。
+        - **完整刷新方式**：刷新评论列表时必须省略 `cursor`，从第一页沿 `next_cursor`
+          重新遍历至 `null`，按评论 `id` 合并结果。只刷新第一页或继续使用旧游标都不能保证补齐；
+          刷新期间仍有并发提交时同样可能漏读，后续刷新继续补齐。
+          `next_cursor = null` 只表示本次查询未发现更多符合条件的评论。
+        - `items` 为空时返回 `[]`，不是 `null`。
+      operationId: listComments
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CommentCursor'
+        - $ref: '#/components/parameters/InteractionLimit'
+      responses:
+        '200':
+          description: 评论列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}/interaction:
+    get:
+      tags: [interaction]
+      summary: 当前用户对帖子的互动状态
+      description: |
+        返回当前用户对该帖的点赞与收藏状态。
+
+        - 用户 ID 只来自鉴权上下文；未登录返回 `401`。
+        - 帖子不可见时返回 `404`，与帖子详情一致。
+        - 不返回计数：详情与列表已经包含三个计数，避免两处数据口径。
+      operationId: getInteractionState
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 互动状态
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractionStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/likes:
+    get:
+      tags: [interaction]
+      summary: 我赞过的帖子
+      description: |
+        按点赞关系 ID 倒序返回当前用户赞过的可见帖子，元素结构与 `GET /api/v1/posts` 一致。
+
+        - 用户 ID 只来自鉴权上下文，路径不接受其他用户 ID。
+        - `cursor` 是**关系 ID**（`post_likes.id`），作为 `l.id < cursor` 的边界；
+          客户端原样回传 `next_cursor` 即可，不需要理解它的含义。
+        - `limit`：省略时取 `interaction.page.default_limit`（默认 20），必须是
+          1～`interaction.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        - 只返回 `status = 0` 的帖子：帖子被软删除后从列表消失。
+        - 排序即互动时间倒序，不额外返回点赞时间；`items` 为空时返回 `[]`。
+      operationId: listMyLikedPosts
+      parameters:
+        - $ref: '#/components/parameters/InteractionCursor'
+        - $ref: '#/components/parameters/InteractionLimit'
+      responses:
+        '200':
+          description: 我赞过的帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/collects:
+    get:
+      tags: [interaction]
+      summary: 我收藏的帖子
+      description: |
+        按收藏关系 ID 倒序返回当前用户收藏的可见帖子，规则与我赞过一致。
+
+        - `cursor` 是**关系 ID**（`post_collects.id`），作为 `l.id < cursor` 的边界。
+        - 帖子被软删除后从列表消失；`items` 为空时返回 `[]`。
+      operationId: listMyCollectedPosts
+      parameters:
+        - $ref: '#/components/parameters/InteractionCursor'
+        - $ref: '#/components/parameters/InteractionLimit'
+      responses:
+        '200':
+          description: 我收藏的帖子列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications:
+    get:
+      tags: [notification]
+      summary: 通知列表
+      description: |
+        返回当前用户收到的通知，按通知 ID 倒序，使用游标分页，不使用 `OFFSET`，不返回总数。
+
+        - 接收者 ID 只来自鉴权上下文，不接受查询参数指定；只能读到自己的通知。
+        - `limit`：省略时取 `notification.page.default_limit`（默认 20），必须是
+          1～`notification.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        - `cursor`：省略表示第一页；非空时必须是正十进制整数，作为 `id < cursor` 的边界，
+          不校验该 ID 是否存在；客户端原样回传 `next_cursor` 即可。
+        - 查询时多取一条判断是否还有下一页；已到末页时 `next_cursor` 为 `null`。
+        - `items` 为空时返回 `[]`，不是 `null`。
+        - 通知由异步链路投递：关注成功后先写 `outbox_events`，再由 relay 投递到 RabbitMQ、
+          由消费者落库，通常在一秒内可见，但不保证与关注请求同时完成。
+        - 投递是至少一次语义，消费端按通知 ID 幂等写入：重复投递不会产生重复通知，
+          也不会把已读改回未读。
+      operationId: listNotifications
+      parameters:
+        - $ref: '#/components/parameters/NotificationCursor'
+        - $ref: '#/components/parameters/NotificationLimit'
+      responses:
+        '200':
+          description: 通知列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/unread-count:
+    get:
+      tags: [notification]
+      summary: 未读通知数
+      description: |
+        返回当前用户的未读通知数量，`is_read = 0` 的记录数。
+
+        - 接收者 ID 只来自鉴权上下文。
+        - 只统计本人通知，不区分通知类型。
+        - 该接口只读，不改变任何已读状态。
+      operationId: getUnreadNotificationCount
+      responses:
+        '200':
+          description: 未读数
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCountResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/read-all:
+    post:
+      tags: [notification]
+      summary: 全部标记已读
+      description: |
+        把当前用户的所有未读通知标记为已读，幂等：没有未读通知时同样返回成功。
+
+        - 接收者 ID 只来自鉴权上下文，不会影响其他人的通知。
+        - `updated_count` 是本次实际由未读改为已读的条数，重复调用为 `0`。
+        - 该操作不可撤销，不区分通知类型。
+      operationId: markAllNotificationsRead
+      responses:
+        '200':
+          description: 标记完成，返回实际更新条数
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadAllResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/notifications/{notificationId}/read:
+    post:
+      tags: [notification]
+      summary: 标记单条通知已读
+      description: |
+        把指定通知标记为已读，幂等：已经是已读时重复调用同样返回成功。
+
+        - `notificationId` 必须是正十进制整数，不接受符号、空白与前导零，否则返回 `400`。
+        - 只能操作自己的通知：通知不存在、属于其他用户都返回 `404`，对外不区分具体原因。
+        - 成功后不返回 `data`。
+      operationId: markNotificationRead
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: 标记成功，不返回 data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/feed:
+    get:
+      tags: [feed]
+      summary: 关注 Feed
+      description: |
+        返回当前用户关注的人发布的可见帖子，按 `(published_at_ms, post_id)` 双键倒序分页。
+
+        - 当前用户 ID 只来自鉴权上下文；没有 `userId` 参数，不能读取他人的 Feed。
+        - 候选在 `post_created` 事件扇出后写入 Redis 收件箱（每个用户最多 500 条）；
+          收件箱未初始化、就绪标记到期或失效时，按 MySQL 当前关注关系与正常帖子懒重建。
+        - `limit`：省略时取 `feed.page.default_limit`（默认 20），必须是 1～`feed.page.max_limit`
+          （默认 50）的整数，越界返回 `400`。
+        - `cursor`：上一页返回的 `next_cursor`，格式为 `<published_at_ms>:<post_id>`，作为排他上界；
+          两段都必须是正十进制整数，不接受符号、空白、前导零或多余段，非法返回 `400`。
+          客户端必须原样回传，不能用响应里的秒级 `created_at` 自行拼接；不校验该帖子是否存在。
+        - 只返回当前关注关系内、`status = 0` 且作者行存在的帖子；作者被禁用不影响其帖子可见性。
+        - `items` 与帖子列表元素结构一致，为空时是 `[]`；到达 500 条候选窗口末尾或没有更多可见候选时
+          `next_cursor` 为 `null`。`next_cursor` 只基于本页最后一条可见帖子生成。
+        - 读取不是跨页快照：翻页期间关注关系、缓存或帖子状态变化可能导致后续页集合变化。
+        - 整个读取（就绪检查、重建、扫描、补全与降级）受 `feed.read.timeout` 限制，默认 10 秒；
+          超时或依赖不可用且无法完成降级时返回 `503`。
+      operationId: getFeed
+      parameters:
+        - $ref: '#/components/parameters/FeedCursor'
+        - $ref: '#/components/parameters/FeedLimit'
+      responses:
+        '200':
+          description: Feed 列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/hot:
+    get:
+      tags: [hot]
+      summary: 热榜
+      description: |
+        返回热榜当前快照中可见帖子的 Top `limit`，按热度倒序排列。
+
+        - 公开接口，不需要 JWT；返回的是全站榜单，不含当前用户个性化信息。
+        - 候选由后台 worker 默认每 5 分钟从 MySQL 物化最近 24 小时内 `status = 0`、
+          作者行存在的帖子的 Top100；不按作者禁用状态过滤。
+        - 热度公式为 `(like_count + 3*comment_count + 2*collect_count) / (帖龄小时 + 2)^1.2`，
+          权重、平滑项与指数可由配置调整；取消互动后的净计数在下一次物化时体现。
+        - 快照读取未命中时回源 MySQL 重建榜单并回填；构建锁被占用或重建失败时直接回源
+          MySQL 返回当前 Top `limit`，不写缓存。读取时仍以 MySQL 当前 `status = 0` 与作者行
+          存在性过滤候选。
+        - `limit`：省略时取 `hot.page.default_limit`（默认 20），必须是 1～`hot.page.max_limit`
+          （默认 50）的整数，越界、前导零、符号或非数字返回 `400`。
+        - 不提供 `cursor`、`offset` 或翻页；返回当前快照前 `limit` 条可见帖子。`items` 与帖子
+          列表元素结构一致，为空时是 `[]`；不返回热度 score、排名位次或帖子 `status`。
+        - 整个读取受 `hot.read.timeout`（默认 10 秒）限制，超时或依赖不可用返回 `503`。
+      operationId: getHotRanking
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/HotLimit'
+      responses:
+        '200':
+          description: 热榜列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HotListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        受保护接口通过 `Authorization: Bearer <access_token>` 传递 Token，
+        不接受从 URL 查询参数读取 Token。
+  headers:
+    RequestID:
+      description: 请求 ID，上游传入时原样返回，否则由服务生成
+      schema:
+        type: string
+    RetryAfter:
+      description: 限流窗口的剩余秒数，向上取整，至少为 1
+      schema:
+        type: integer
+        minimum: 1
+  parameters:
+    PostId:
+      name: postId
+      in: path
+      required: true
+      description: 帖子 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2131807509009141760']
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: 用户 ID，必须是正十进制整数，不接受符号、空白与前导零；不接受 `me`
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2131807509009141760']
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，作为 `id < cursor` 的边界；省略表示第一页。
+        必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `post.page.default_limit`（默认 20）。
+        必须是 1～`post.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      description: 通知 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+        examples: ['2132040722734387201']
+    NotificationCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，作为 `id < cursor` 的边界；省略表示第一页。
+        必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    NotificationLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `notification.page.default_limit`（默认 20）。
+        必须是 1～`notification.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    CommentCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，即评论 ID，作为 `c.id > cursor` 的边界；省略表示第一页。
+        必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    InteractionCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，即互动关系 ID（`post_likes.id` 或 `post_collects.id`），
+        作为 `l.id < cursor` 的边界；省略表示第一页。客户端原样回传即可。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    InteractionLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `interaction.page.default_limit`（默认 20）。
+        必须是 1～`interaction.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    FeedCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，格式为 `<published_at_ms>:<post_id>`，
+        表示 `(published_at_ms, post_id)` 降序的排他上界。两段都是不带前导零的正十进制整数；
+        省略表示第一页，非法值返回 `400`。客户端应原样回传，不使用 `created_at` 自行拼接。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*:[1-9][0-9]*$'
+        examples: ['1797147882000:2131807509009141760']
+    FeedLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `feed.page.default_limit`（默认 20）。
+        必须是 1～`feed.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    HotLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        返回条数，省略时取 `hot.page.default_limit`（默认 20）。
+        必须是 1～`hot.page.max_limit`（默认 50）的整数，越界返回 `400`。
+        仅截取当前 Top100 快照的前若干条，不支持游标或 offset 翻页。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+  responses:
+    BadRequest:
+      description: JSON、字段类型或字段值不符合要求（`40001`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            invalidField:
+              value:
+                code: 40001
+                message: 字段 nickname 不能为 null
+                request_id: 27991382011c85a38401f842f76574e9
+    Unauthorized:
+      description: 登录凭据错误、JWT 缺失/无效/过期、session 不存在或 Token 对应用户不存在（`40101`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            badCredentials:
+              value:
+                code: 40101
+                message: 用户名或密码错误
+                request_id: 1eaf46fd036dcc594dcac7953dd9baa4
+            expired:
+              value:
+                code: 40101
+                message: 未登录或登录已过期
+                request_id: 56edc8a4f3084b4db9e17a1bc536d26e
+    Forbidden:
+      description: 密码正确但账号禁用，或受保护请求对应的账号已禁用（`40301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            disabled:
+              value:
+                code: 40301
+                message: 账号已被禁用
+                request_id: 5f5df442cc8c1bf0571c7761b99b1ded
+    Conflict:
+      description: 用户名已存在（`40901`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            usernameTaken:
+              value:
+                code: 40901
+                message: 用户名已存在
+                request_id: f19a87d144dc53eb25e2e869f504c7ef
+    NotFound:
+      description: |
+        资源不存在（`40401`）：帖子不存在或已删除、作者行缺失、用户不存在、
+        关注目标不存在或已禁用、取消点赞或取消收藏时 `posts` 行不存在、
+        通知不存在或属于其他用户。对外不区分具体原因。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            postNotFound:
+              value:
+                code: 40401
+                message: 帖子不存在
+                request_id: 8f2a1c9d7e6b5a403122334455667788
+            userNotFound:
+              value:
+                code: 40401
+                message: 用户不存在
+                request_id: 1a2b3c4d5e6f708192a3b4c5d6e7f801
+    PayloadTooLarge:
+      description: |
+        请求体超过配置的字节上限（`auth.max_body_bytes`、`post.max_body_bytes`
+        或 `interaction.max_body_bytes`）（`41301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            tooLarge:
+              value:
+                code: 41301
+                message: 请求体过大
+                request_id: 300db5554b132eb240cfd2d41e45916f
+    TooManyRequests:
+      description: 注册或登录请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            tooMany:
+              value:
+                code: 42901
+                message: 请求过于频繁
+                request_id: 7afab02b18a4ebcf40e0f85e8b51b0bd
+    Internal:
+      description: 非预期的程序、签名或数据处理错误（`50001`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+    ServiceUnavailable:
+      description: MySQL 或 Redis 连接失败、超时等依赖不可用情况，包括无法完成限流检查（`50301`）
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+          examples:
+            unavailable:
+              value:
+                code: 50301
+                message: 依赖服务不可用
+                request_id: fe11ed336ebf93faf3d56a31e9e6474d
+  schemas:
+    Envelope:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          description: 0 表示成功，非 0 为业务错误码
+        message:
+          type: string
+        data:
+          description: 业务数据，随接口不同
+        request_id:
+          type: string
+          description: 本次请求的追踪 ID
+    LivenessData:
+      type: object
+      required: [status, service]
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          examples: [gopulse]
+    LivenessResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LivenessData'
+    DependencyCheck:
+      type: object
+      required: [status, latency_ms]
+      properties:
+        status:
+          type: string
+          enum: [ok, fail]
+        latency_ms:
+          type: integer
+          minimum: 0
+          description: 探测耗时（毫秒）
+        error:
+          type: string
+          description: 失败原因，成功时不返回
+    ReadinessData:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, fail]
+        checks:
+          type: object
+          description: 以依赖名称为键的探测结果
+          additionalProperties:
+            $ref: '#/components/schemas/DependencyCheck'
+    ReadinessResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadinessData'
+    ReadinessFailureResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadinessData'
+      examples:
+        - code: 50301
+          message: 依赖服务不可用
+          data:
+            status: fail
+            checks:
+              mysql:
+                status: ok
+                latency_ms: 1
+              redis:
+                status: fail
+                latency_ms: 404
+                error: 'dial tcp 127.0.0.1:6379: connect: connection refused'
+              rabbitmq:
+                status: ok
+                latency_ms: 2
+          request_id: fe11ed336ebf93faf3d56a31e9e6474d
+    UserProfile:
+      type: object
+      description: 用户资料。不包含密码哈希。
+      required: [id, username, nickname, avatar_url, bio, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        username:
+          type: string
+          description: 登录名，已转为小写
+          pattern: '^[a-z0-9_]{3,32}$'
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+        bio:
+          type: string
+          maxLength: 255
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339
+    UserProfileResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/UserProfile'
+    RegisterRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: 去除首尾空白并转为小写后需匹配 `^[a-z0-9_]{3,32}$`
+          minLength: 3
+          maxLength: 32
+          examples: [alice_01]
+        password:
+          type: string
+          description: 密码长度为 8～72 个 UTF-8 字节，由后端校验；不去除空白、不截断、不改写字符
+          maxLength: 72
+        nickname:
+          type: string
+          description: 可选，省略时使用处理后的 username
+          minLength: 1
+          maxLength: 32
+    LoginRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: 与注册使用相同的处理规则
+          examples: [alice_01]
+        password:
+          type: string
+          description: 密码长度为 8～72 个 UTF-8 字节，由后端校验；不去除空白、不截断、不改写字符
+          maxLength: 72
+    LoginData:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+          description: HS256 签名的 JWT，包含 sub、jti、iss、iat、exp
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 0
+          description: 距离 JWT 过期的剩余秒数，不会大于实际剩余有效期
+        user:
+          $ref: '#/components/schemas/UserProfile'
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginData'
+    UpdateProfileRequest:
+      type: object
+      description: 至少提供一个字段；字段值为 null 或包含未定义字段时返回 400
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+          description: 空字符串表示清空；非空时必须是带主机名的 HTTP(S) 绝对地址
+        bio:
+          type: string
+          maxLength: 255
+          description: 空字符串表示清空
+    CreatePostRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: |
+            正文，必填。去除首尾 Unicode 空白后长度为 1～2000 个 Unicode 码点，
+            不得包含 NUL（U+0000）；按纯文本保存，不做 HTML 转义、不解析 Markdown。
+            `null` 与缺少字段返回同一条错误。
+          minLength: 1
+          maxLength: 2000
+          examples: ['今天也要好好写代码']
+    PostAuthor:
+      type: object
+      description: 帖子作者信息，随帖子一次 JOIN 返回
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+    Post:
+      type: object
+      description: 帖子。不包含 status：只有可见帖子会被返回。
+      required: [id, content, author, like_count, comment_count, collect_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: 帖子 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        content:
+          type: string
+          description: 去除首尾空白后的正文
+          maxLength: 2000
+        author:
+          $ref: '#/components/schemas/PostAuthor'
+        like_count:
+          type: integer
+          minimum: 0
+          description: 点赞数，由点赞接口在同一事务内维护；新建帖子为 0
+        comment_count:
+          type: integer
+          minimum: 0
+          description: 评论数，由发表评论接口在同一事务内维护；新建帖子为 0，只增不减
+        collect_count:
+          type: integer
+          minimum: 0
+          description: 收藏数，由收藏接口在同一事务内维护；新建帖子为 0
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+    PostPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 帖子列表，为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: 有更多数据时是本页最后一条帖子的十进制 ID，已到末页时为 `null`
+          examples: ['2131807509009141760']
+    PostResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/Post'
+    PostPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PostPage'
+    FollowState:
+      type: object
+      description: 关注状态。本次不返回关注计数。
+      required: [following]
+      properties:
+        following:
+          type: boolean
+          description: 关注后为 true，取关后为 false
+    FollowStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FollowState'
+    LikeState:
+      type: object
+      description: 点赞状态与最新计数。不返回帖子对象，帖子由详情或列表提供。
+      required: [liked, like_count]
+      properties:
+        liked:
+          type: boolean
+          description: 点赞后为 true，取消后为 false
+        like_count:
+          type: integer
+          minimum: 0
+          description: 写入后帖子点赞数，取事务内当前读的值
+    LikeStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LikeState'
+    CollectState:
+      type: object
+      description: 收藏状态与最新计数。不返回帖子对象，帖子由详情或列表提供。
+      required: [collected, collect_count]
+      properties:
+        collected:
+          type: boolean
+          description: 收藏后为 true，取消后为 false
+        collect_count:
+          type: integer
+          minimum: 0
+          description: 写入后帖子收藏数，取事务内当前读的值
+    CollectStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CollectState'
+    InteractionState:
+      type: object
+      description: 当前用户对单帖的互动状态。不返回计数，避免与详情、列表两处数据口径。
+      required: [liked, collected]
+      properties:
+        liked:
+          type: boolean
+          description: 当前用户是否已点赞
+        collected:
+          type: boolean
+          description: 当前用户是否已收藏
+    InteractionStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/InteractionState'
+    CreateCommentRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: |
+            评论正文，必填。去除首尾 Unicode 空白后长度为 1～1000 个 Unicode 码点，
+            不得包含 NUL（U+0000）；按纯文本保存，不做 HTML 转义、不解析 Markdown。
+            `null` 与缺少字段返回同一条错误。
+          minLength: 1
+          maxLength: 1000
+          examples: ['写得很清楚，学到了']
+    CommentAuthor:
+      type: object
+      description: 评论作者信息，随评论一次 JOIN 返回
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+    Comment:
+      type: object
+      description: |
+        一级评论。基线没有父评论、楼层与评论点赞数；`created_at` 等于评论 ID 的毫秒时间，
+        因此按 ID 排序与按发布时间排序一致。
+      required: [id, post_id, content, author, created_at]
+      properties:
+        id:
+          type: string
+          description: 评论 ID 的十进制字符串
+          examples: ['2132040722734387201']
+        post_id:
+          type: string
+          description: 所属帖子 ID 的十进制字符串
+          examples: ['2131807509009141760']
+        content:
+          type: string
+          description: 去除首尾空白后的正文
+          maxLength: 1000
+        author:
+          $ref: '#/components/schemas/CommentAuthor'
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+    CreateCommentResult:
+      type: object
+      required: [comment, comment_count]
+      properties:
+        comment:
+          $ref: '#/components/schemas/Comment'
+        comment_count:
+          type: integer
+          minimum: 0
+          description: 写入后的帖子评论数，客户端可直接用于更新详情页计数
+    CreateCommentResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateCommentResult'
+    CommentPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 评论列表，按评论 ID 正序；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Comment'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: |
+            有更多数据时是本页最后一条评论的十进制 ID，已到末页时为 `null`。
+            `null` 只表示本次查询未发现更多符合条件的评论，不表示此后没有新提交。
+          examples: ['2132040722734387201']
+    CommentPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CommentPage'
+    NotificationActor:
+      type: object
+      description: 通知的触发者信息，随通知一次 JOIN 返回
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2132040722340122624']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+    Notification:
+      type: object
+      description: |
+        一条通知。通知 ID 与触发它的事件 ID 相同，`created_at` 取事件发生时间，
+        因此客户端可以按 ID 稳定排序与去重。
+      required: [id, type, actor, is_read, created_at]
+      properties:
+        id:
+          type: string
+          description: 通知 ID 的十进制字符串，等于事件 ID
+          examples: ['2132040722734387201']
+        type:
+          type: integer
+          enum: [1, 2, 3]
+          description: |
+            通知类型：`1` 点赞（`like_created`）、`2` 评论（`comment_created`）、
+            `3` 关注（`follow_created`）。取消点赞、取消关注与删除评论都不撤回通知。
+        actor:
+          $ref: '#/components/schemas/NotificationActor'
+        post_id:
+          type: string
+          description: 关联帖子 ID，仅在通知与帖子相关时返回
+          examples: ['2131807509009141760']
+        comment_id:
+          type: string
+          description: 关联评论 ID，仅在通知与评论相关时返回
+          examples: ['2131807509009141760']
+        is_read:
+          type: boolean
+          description: 是否已读；新通知为 false
+        created_at:
+          type: string
+          format: date-time
+          description: UTC 时间，RFC 3339，不输出毫秒
+    NotificationPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 通知列表，为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Notification'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: 有更多数据时是本页最后一条通知的十进制 ID，已到末页时为 `null`
+          examples: ['2132040722734387201']
+    NotificationPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/NotificationPage'
+    UnreadCount:
+      type: object
+      required: [unread_count]
+      properties:
+        unread_count:
+          type: integer
+          minimum: 0
+          description: 未读通知条数
+    UnreadCountResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/UnreadCount'
+    ReadAllResult:
+      type: object
+      required: [updated_count]
+      properties:
+        updated_count:
+          type: integer
+          minimum: 0
+          description: 本次实际由未读改为已读的条数，重复调用为 0
+    ReadAllResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ReadAllResult'
+    FeedPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: Feed 帖子列表，元素结构与 `Post` 一致；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: |
+            还有可见候选时是本页最后一条可见帖子的 `<published_at_ms>:<post_id>`，
+            候选窗口耗尽或没有更多可见帖子时为 `null`
+          examples: ['1797147882000:2131807509009141760']
+    FeedPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FeedPage'
+    HotList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: 热榜帖子列表，元素结构与 `Post` 一致；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+    HotListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/HotList'

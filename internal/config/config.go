@@ -1,0 +1,811 @@
+// Package config 负责配置文件的加载、默认值填充与合法性校验。
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
+)
+
+const (
+	// EnvConfigPath 是覆盖配置文件路径的环境变量名。
+	EnvConfigPath = "GOPULSE_CONFIG"
+	// DefaultConfigPath 是默认配置文件路径。
+	DefaultConfigPath = "configs/config.yaml"
+
+	envPrefix = "GOPULSE"
+
+	EnvDevelopment = "development"
+	EnvTest        = "test"
+	EnvProduction  = "production"
+
+	// MinJWTSecretBytes 是 JWT 签名密钥的最小字节数。
+	MinJWTSecretBytes = 32
+
+	// MaxPostPageLimit 是帖子列表单页条数的硬上限，避免一次扫描过多行。
+	MaxPostPageLimit = 100
+	// MaxNotificationPageLimit 是通知列表单页条数的硬上限。
+	MaxNotificationPageLimit = 100
+	// MaxInteractionPageLimit 是评论列表、我赞过与我收藏单页条数的硬上限。
+	MaxInteractionPageLimit = 100
+	// MaxFeedPageLimit 是 Feed 列表单页条数的硬上限。
+	MaxFeedPageLimit = 100
+	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
+	MaxHotPageLimit = 100
+	// MaxHotScoreWeight 限制权重，避免与 INT UNSIGNED 计数相乘、求和时溢出。
+	MaxHotScoreWeight = 1e6
+	// MinHotScoreSmoothingHours 与 MaxHotScoreSmoothingHours 限制帖龄平滑项（小时）。
+	MinHotScoreSmoothingHours = 1e-6
+	MaxHotScoreSmoothingHours = 1e6
+	// MaxHotScoreExponent 配合平滑项范围，使 0-24 小时帖龄的幂值在 [1e-60, 2e60) 内。
+	MaxHotScoreExponent = 10
+	// MaxRelayBatchSize 是 relay 单批事件数的硬上限。
+	MaxRelayBatchSize = 1000
+	// MaxConsumerPrefetch 是消费者未确认消息数的硬上限。
+	MaxConsumerPrefetch = 100
+	// MinPollInterval 是轮询与退避起点的下限，避免空转。
+	MinPollInterval = 100 * time.Millisecond
+)
+
+// Config 是服务运行所需的全部配置。
+type Config struct {
+	App          AppConfig          `mapstructure:"app"`
+	Log          LogConfig          `mapstructure:"log"`
+	Health       HealthConfig       `mapstructure:"health"`
+	MySQL        MySQLConfig        `mapstructure:"mysql"`
+	Redis        RedisConfig        `mapstructure:"redis"`
+	RabbitMQ     RabbitMQConfig     `mapstructure:"rabbitmq"`
+	Snowflake    SnowflakeConfig    `mapstructure:"snowflake"`
+	Auth         AuthConfig         `mapstructure:"auth"`
+	Post         PostConfig         `mapstructure:"post"`
+	Interaction  InteractionConfig  `mapstructure:"interaction"`
+	Hot          HotConfig          `mapstructure:"hot"`
+	Relay        RelayConfig        `mapstructure:"relay"`
+	Notification NotificationConfig `mapstructure:"notification"`
+	Feed         FeedConfig         `mapstructure:"feed"`
+}
+
+// AppConfig 是 HTTP 服务的基础参数。
+type AppConfig struct {
+	Env             string        `mapstructure:"env"`
+	Port            int           `mapstructure:"port"`
+	ReadTimeout     time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout    time.Duration `mapstructure:"write_timeout"`
+	IdleTimeout     time.Duration `mapstructure:"idle_timeout"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+	// TrustedProxies 是可信反向代理的 IP 或 CIDR 列表，为空时禁用可信代理。
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
+}
+
+// AuthConfig 是账号鉴权与注册登录防护参数。
+type AuthConfig struct {
+	// JWTSecret 是 HS256 签名密钥，必须由配置文件或环境变量注入，没有默认值。
+	JWTSecret string `mapstructure:"jwt_secret"`
+	JWTIssuer string `mapstructure:"jwt_issuer"`
+	// TokenTTL 是登录态有效期，过期后需要重新登录。
+	TokenTTL time.Duration `mapstructure:"token_ttl"`
+	// MaxBodyBytes 是注册、登录和编辑资料共用的请求体字节上限。
+	MaxBodyBytes int64           `mapstructure:"max_body_bytes"`
+	RateLimit    RateLimitConfig `mapstructure:"rate_limit"`
+}
+
+// RateLimitConfig 是注册与登录的限流参数。
+type RateLimitConfig struct {
+	// Window 是各限流维度的计数窗口，从 Key 首次计数时开始。
+	Window             time.Duration `mapstructure:"window"`
+	RegisterIPLimit    int           `mapstructure:"register_ip_limit"`
+	LoginIPLimit       int           `mapstructure:"login_ip_limit"`
+	LoginUsernameLimit int           `mapstructure:"login_username_limit"`
+}
+
+// PostConfig 是帖子接口的参数。
+type PostConfig struct {
+	// MaxBodyBytes 是发帖请求体的字节上限，只用于 POST /posts。
+	MaxBodyBytes int64          `mapstructure:"max_body_bytes"`
+	Page         PostPageConfig `mapstructure:"page"`
+}
+
+// PostPageConfig 是帖子列表的游标分页参数。
+type PostPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// InteractionConfig 是互动接口的参数。
+type InteractionConfig struct {
+	// MaxBodyBytes 是发表评论请求体的字节上限，只用于 POST /posts/{postId}/comments。
+	MaxBodyBytes int64                 `mapstructure:"max_body_bytes"`
+	Page         InteractionPageConfig `mapstructure:"page"`
+}
+
+// InteractionPageConfig 是评论列表、我赞过与我收藏的游标分页参数。
+type InteractionPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// HotConfig 是热榜模块的参数。
+type HotConfig struct {
+	Page        HotPageConfig        `mapstructure:"page"`
+	Read        HotReadConfig        `mapstructure:"read"`
+	Materialize HotMaterializeConfig `mapstructure:"materialize"`
+	// RankTTL 是榜单与就绪标记成功发布后的 TTL。
+	RankTTL time.Duration  `mapstructure:"rank_ttl"`
+	Score   HotScoreConfig `mapstructure:"score"`
+}
+
+// HotPageConfig 是热榜列表的参数。
+type HotPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// HotReadConfig 是热榜单次读取的参数。
+type HotReadConfig struct {
+	// Timeout 限制一次读取的缓存访问、回源构建与降级查询总期限。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// HotMaterializeConfig 是热榜定时物化与回源的参数。
+type HotMaterializeConfig struct {
+	// Interval 是定时刷新周期。
+	Interval time.Duration `mapstructure:"interval"`
+	// Timeout 限制一次构建的 MySQL 快照查询、临时写入与发布。
+	Timeout time.Duration `mapstructure:"timeout"`
+	// LockTTL 是构建锁与定时刷新锁的过期时间。
+	LockTTL time.Duration `mapstructure:"lock_ttl"`
+}
+
+// HotScoreConfig 是热度计算公式的参数。
+type HotScoreConfig struct {
+	LikeWeight     float64 `mapstructure:"like_weight"`
+	CommentWeight  float64 `mapstructure:"comment_weight"`
+	CollectWeight  float64 `mapstructure:"collect_weight"`
+	SmoothingHours float64 `mapstructure:"smoothing_hours"`
+	Exponent       float64 `mapstructure:"exponent"`
+}
+
+// RelayConfig 是 outbox 投递器的参数。
+type RelayConfig struct {
+	// PollInterval 是空闲轮询间隔，也是失败退避的起点。
+	PollInterval time.Duration `mapstructure:"poll_interval"`
+	// MaxBackoff 是连续失败退避的上限。
+	MaxBackoff time.Duration `mapstructure:"max_backoff"`
+	// BatchSize 是单批取出的事件数。
+	BatchSize int `mapstructure:"batch_size"`
+	// PublishTimeout 限制单批 AMQP 会话从连接到关闭的总时长。
+	PublishTimeout time.Duration `mapstructure:"publish_timeout"`
+	// DBTimeout 是每次 outbox 查询或批量标记的超时。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+}
+
+// NotificationConfig 是通知模块的参数。
+type NotificationConfig struct {
+	Page     NotificationPageConfig     `mapstructure:"page"`
+	Consumer NotificationConsumerConfig `mapstructure:"consumer"`
+}
+
+// NotificationPageConfig 是通知列表的游标分页参数。
+type NotificationPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// NotificationConsumerConfig 是通知消费者的参数。
+type NotificationConsumerConfig struct {
+	// Prefetch 是未确认消息上限。
+	Prefetch int `mapstructure:"prefetch"`
+	// AMQPTimeout 限制每次订阅建立、确认与关闭操作。
+	AMQPTimeout time.Duration `mapstructure:"amqp_timeout"`
+	// DBTimeout 限制每条通知写入。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+	// RetryBackoff 是暂时错误退避的起点。
+	RetryBackoff time.Duration `mapstructure:"retry_backoff"`
+	// MaxRetryBackoff 是暂时错误退避的上限。
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
+}
+
+// FeedConfig 是 Feed 模块的参数。
+type FeedConfig struct {
+	Page     FeedPageConfig     `mapstructure:"page"`
+	Read     FeedReadConfig     `mapstructure:"read"`
+	Rebuild  FeedRebuildConfig  `mapstructure:"rebuild"`
+	Consumer FeedConsumerConfig `mapstructure:"consumer"`
+}
+
+// FeedPageConfig 是 Feed 列表的游标分页参数。
+type FeedPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// FeedReadConfig 是 Feed 单次读取的参数。
+type FeedReadConfig struct {
+	// Timeout 限制鉴权和参数校验后的整个 Feed 读取，包括重建与降级。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// FeedRebuildConfig 是 Feed 收件箱懒重建的参数。
+type FeedRebuildConfig struct {
+	// LockTTL 是重建锁的过期时间。
+	LockTTL time.Duration `mapstructure:"lock_ttl"`
+	// Timeout 限制一次重建的 MySQL 快照查询与 Redis 发布。
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// FeedConsumerConfig 是 Feed 扇出消费者的参数。
+type FeedConsumerConfig struct {
+	// Prefetch 是未确认消息上限。
+	Prefetch int `mapstructure:"prefetch"`
+	// AMQPTimeout 限制每次订阅建立、确认、拒绝、nack 与关闭操作。
+	AMQPTimeout time.Duration `mapstructure:"amqp_timeout"`
+	// DBTimeout 限制每页粉丝查询。
+	DBTimeout time.Duration `mapstructure:"db_timeout"`
+	// RedisTimeout 限制每批 Redis 扇出脚本。
+	RedisTimeout time.Duration `mapstructure:"redis_timeout"`
+	// RetryBackoff 是暂时错误退避的起点。
+	RetryBackoff time.Duration `mapstructure:"retry_backoff"`
+	// MaxRetryBackoff 是暂时错误退避的上限。
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
+}
+
+// LogConfig 是日志输出参数。
+type LogConfig struct {
+	Level  string `mapstructure:"level"`
+	Format string `mapstructure:"format"`
+}
+
+// HealthConfig 是依赖探测参数。
+type HealthConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// MySQLConfig 是 MySQL 连接与连接池参数。
+type MySQLConfig struct {
+	Host            string        `mapstructure:"host"`
+	Port            int           `mapstructure:"port"`
+	User            string        `mapstructure:"user"`
+	Password        string        `mapstructure:"password"`
+	Database        string        `mapstructure:"database"`
+	MaxOpenConns    int           `mapstructure:"max_open_conns"`
+	MaxIdleConns    int           `mapstructure:"max_idle_conns"`
+	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
+	PingTimeout     time.Duration `mapstructure:"ping_timeout"`
+}
+
+// DSN 生成 MySQL 连接串。multiStatements 仅供迁移工具执行多语句文件时开启。
+func (c MySQLConfig) DSN(multiStatements bool) string {
+	mc := mysql.NewConfig()
+	mc.User = c.User
+	mc.Passwd = c.Password
+	mc.Net = "tcp"
+	mc.Addr = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	mc.DBName = c.Database
+	mc.ParseTime = true
+	mc.Loc = time.UTC
+	mc.Timeout = c.PingTimeout
+	mc.MultiStatements = multiStatements
+	mc.Params = map[string]string{"charset": "utf8mb4"}
+	return mc.FormatDSN()
+}
+
+// RedisConfig 是 Redis 连接参数。
+type RedisConfig struct {
+	Addr        string        `mapstructure:"addr"`
+	Password    string        `mapstructure:"password"`
+	DB          int           `mapstructure:"db"`
+	DialTimeout time.Duration `mapstructure:"dial_timeout"`
+	PingTimeout time.Duration `mapstructure:"ping_timeout"`
+}
+
+// RabbitMQConfig 是 RabbitMQ 连接参数。
+type RabbitMQConfig struct {
+	URL         string        `mapstructure:"url"`
+	DialTimeout time.Duration `mapstructure:"dial_timeout"`
+}
+
+// SnowflakeConfig 是雪花 ID 生成器参数。
+type SnowflakeConfig struct {
+	NodeID int64 `mapstructure:"node_id"`
+}
+
+// IsProduction 判断是否运行在生产环境。
+func (c *Config) IsProduction() bool {
+	return c.App.Env == EnvProduction
+}
+
+// Load 加载配置。path 为空时依次读取环境变量、默认路径，文件缺失则只使用默认值。
+func Load(path string) (*Config, error) {
+	v := viper.New()
+	setDefaults(v)
+	v.SetEnvPrefix(envPrefix)
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+
+	resolved := resolvePath(path)
+	v.SetConfigFile(resolved)
+	v.SetConfigType("yaml")
+
+	if err := v.ReadInConfig(); err != nil && !isNotExist(err) {
+		return nil, fmt.Errorf("读取配置文件 %s: %w", resolved, err)
+	}
+
+	var cfg Config
+	if err := v.Unmarshal(&cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(),
+		mapstructure.StringToSliceHookFunc(","),
+	))); err != nil {
+		return nil, fmt.Errorf("解析配置: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("配置校验失败: %w", err)
+	}
+	return &cfg, nil
+}
+
+func resolvePath(path string) string {
+	if path != "" {
+		return path
+	}
+	if env := os.Getenv(EnvConfigPath); env != "" {
+		return env
+	}
+	return DefaultConfigPath
+}
+
+func isNotExist(err error) bool {
+	var notFound viper.ConfigFileNotFoundError
+	return errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+// Validate 汇总所有不合法配置项，便于一次改完。
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	switch c.App.Env {
+	case EnvDevelopment, EnvTest, EnvProduction:
+	default:
+		add("app.env 必须是 %s、%s 或 %s，当前为 %q", EnvDevelopment, EnvTest, EnvProduction, c.App.Env)
+	}
+	if c.App.Port < 1 || c.App.Port > 65535 {
+		add("app.port 必须在 1-65535 之间，当前为 %d", c.App.Port)
+	}
+	validatePositive(add, "app.read_timeout", c.App.ReadTimeout)
+	validatePositive(add, "app.write_timeout", c.App.WriteTimeout)
+	validatePositive(add, "app.idle_timeout", c.App.IdleTimeout)
+	validatePositive(add, "app.shutdown_timeout", c.App.ShutdownTimeout)
+	validatePositive(add, "health.timeout", c.Health.Timeout)
+
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		add("log.level 必须是 debug、info、warn 或 error，当前为 %q", c.Log.Level)
+	}
+	switch c.Log.Format {
+	case "console", "json":
+	default:
+		add("log.format 必须是 console 或 json，当前为 %q", c.Log.Format)
+	}
+
+	if c.MySQL.Host == "" {
+		add("mysql.host 不能为空")
+	}
+	if c.MySQL.Port < 1 || c.MySQL.Port > 65535 {
+		add("mysql.port 必须在 1-65535 之间，当前为 %d", c.MySQL.Port)
+	}
+	if c.MySQL.User == "" {
+		add("mysql.user 不能为空")
+	}
+	if c.MySQL.Database == "" {
+		add("mysql.database 不能为空")
+	}
+	if c.MySQL.MaxOpenConns < 1 {
+		add("mysql.max_open_conns 必须大于 0，当前为 %d", c.MySQL.MaxOpenConns)
+	}
+	if c.MySQL.MaxIdleConns < 0 || c.MySQL.MaxIdleConns > c.MySQL.MaxOpenConns {
+		add("mysql.max_idle_conns 必须在 0-%d 之间，当前为 %d", c.MySQL.MaxOpenConns, c.MySQL.MaxIdleConns)
+	}
+	validatePositive(add, "mysql.conn_max_lifetime", c.MySQL.ConnMaxLifetime)
+	validatePositive(add, "mysql.ping_timeout", c.MySQL.PingTimeout)
+
+	if c.Redis.Addr == "" {
+		add("redis.addr 不能为空")
+	}
+	if c.Redis.DB < 0 {
+		add("redis.db 不能为负数，当前为 %d", c.Redis.DB)
+	}
+	validatePositive(add, "redis.dial_timeout", c.Redis.DialTimeout)
+	validatePositive(add, "redis.ping_timeout", c.Redis.PingTimeout)
+
+	if c.RabbitMQ.URL == "" {
+		add("rabbitmq.url 不能为空")
+	} else if u, err := url.Parse(c.RabbitMQ.URL); err != nil {
+		add("rabbitmq.url 解析失败: %v", err)
+	} else if u.Scheme != "amqp" && u.Scheme != "amqps" {
+		add("rabbitmq.url 协议必须是 amqp 或 amqps，当前为 %q", u.Scheme)
+	} else if u.Host == "" {
+		add("rabbitmq.url 缺少主机地址")
+	}
+	validatePositive(add, "rabbitmq.dial_timeout", c.RabbitMQ.DialTimeout)
+
+	if c.Snowflake.NodeID < 0 || c.Snowflake.NodeID > 1023 {
+		add("snowflake.node_id 必须在 0-1023 之间，当前为 %d", c.Snowflake.NodeID)
+	}
+
+	// 帖子参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Post.MaxBodyBytes <= 0 {
+		add("post.max_body_bytes 必须为正整数，当前为 %d", c.Post.MaxBodyBytes)
+	}
+	if c.Post.Page.DefaultLimit < 1 {
+		add("post.page.default_limit 至少为 1，当前为 %d", c.Post.Page.DefaultLimit)
+	}
+	if c.Post.Page.MaxLimit < c.Post.Page.DefaultLimit {
+		add("post.page.max_limit 不能小于 post.page.default_limit（%d），当前为 %d",
+			c.Post.Page.DefaultLimit, c.Post.Page.MaxLimit)
+	}
+	if c.Post.Page.MaxLimit > MaxPostPageLimit {
+		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
+	}
+
+	// 互动参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Interaction.MaxBodyBytes <= 0 {
+		add("interaction.max_body_bytes 必须为正整数，当前为 %d", c.Interaction.MaxBodyBytes)
+	}
+	if c.Interaction.Page.DefaultLimit < 1 {
+		add("interaction.page.default_limit 至少为 1，当前为 %d", c.Interaction.Page.DefaultLimit)
+	}
+	if c.Interaction.Page.MaxLimit < c.Interaction.Page.DefaultLimit {
+		add("interaction.page.max_limit 不能小于 interaction.page.default_limit（%d），当前为 %d",
+			c.Interaction.Page.DefaultLimit, c.Interaction.Page.MaxLimit)
+	}
+	if c.Interaction.Page.MaxLimit > MaxInteractionPageLimit {
+		add("interaction.page.max_limit 不能超过 %d，当前为 %d",
+			MaxInteractionPageLimit, c.Interaction.Page.MaxLimit)
+	}
+
+	// 热榜参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Hot.Page.DefaultLimit < 1 {
+		add("hot.page.default_limit 至少为 1，当前为 %d", c.Hot.Page.DefaultLimit)
+	}
+	if c.Hot.Page.MaxLimit < c.Hot.Page.DefaultLimit {
+		add("hot.page.max_limit 不能小于 hot.page.default_limit（%d），当前为 %d",
+			c.Hot.Page.DefaultLimit, c.Hot.Page.MaxLimit)
+	}
+	if c.Hot.Page.MaxLimit > MaxHotPageLimit {
+		add("hot.page.max_limit 不能超过 %d，当前为 %d", MaxHotPageLimit, c.Hot.Page.MaxLimit)
+	}
+	if c.Hot.Materialize.Interval < time.Second {
+		add("hot.materialize.interval 至少为 1s，当前为 %s", c.Hot.Materialize.Interval)
+	}
+	validatePositive(add, "hot.read.timeout", c.Hot.Read.Timeout)
+	validatePositive(add, "hot.materialize.timeout", c.Hot.Materialize.Timeout)
+	validatePositive(add, "hot.materialize.lock_ttl", c.Hot.Materialize.LockTTL)
+	validatePositive(add, "hot.rank_ttl", c.Hot.RankTTL)
+	if c.Hot.Read.Timeout > 0 && c.Hot.Materialize.Timeout > 0 &&
+		c.Hot.Read.Timeout <= c.Hot.Materialize.Timeout {
+		add("hot.read.timeout 必须大于 hot.materialize.timeout（%s），当前为 %s",
+			c.Hot.Materialize.Timeout, c.Hot.Read.Timeout)
+	}
+	if c.Hot.Materialize.Timeout > 0 && c.Hot.Materialize.LockTTL > 0 &&
+		c.Hot.Materialize.LockTTL < c.Hot.Materialize.Timeout {
+		add("hot.materialize.lock_ttl 不能小于 hot.materialize.timeout（%s），当前为 %s",
+			c.Hot.Materialize.Timeout, c.Hot.Materialize.LockTTL)
+	}
+	if c.Hot.Materialize.Interval > 0 && c.Hot.RankTTL > 0 &&
+		c.Hot.RankTTL <= c.Hot.Materialize.Interval {
+		add("hot.rank_ttl 必须大于 hot.materialize.interval（%s），当前为 %s",
+			c.Hot.Materialize.Interval, c.Hot.RankTTL)
+	}
+	validateHotScore(add, c.Hot.Score)
+
+	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Relay.PollInterval < MinPollInterval {
+		add("relay.poll_interval 至少为 %s，当前为 %s", MinPollInterval, c.Relay.PollInterval)
+	}
+	if c.Relay.MaxBackoff < c.Relay.PollInterval {
+		add("relay.max_backoff 不能小于 relay.poll_interval（%s），当前为 %s",
+			c.Relay.PollInterval, c.Relay.MaxBackoff)
+	}
+	if c.Relay.BatchSize < 1 || c.Relay.BatchSize > MaxRelayBatchSize {
+		add("relay.batch_size 必须在 1-%d 之间，当前为 %d", MaxRelayBatchSize, c.Relay.BatchSize)
+	}
+	validatePositive(add, "relay.publish_timeout", c.Relay.PublishTimeout)
+	validatePositive(add, "relay.db_timeout", c.Relay.DBTimeout)
+
+	if c.Notification.Page.DefaultLimit < 1 {
+		add("notification.page.default_limit 至少为 1，当前为 %d", c.Notification.Page.DefaultLimit)
+	}
+	if c.Notification.Page.MaxLimit < c.Notification.Page.DefaultLimit {
+		add("notification.page.max_limit 不能小于 notification.page.default_limit（%d），当前为 %d",
+			c.Notification.Page.DefaultLimit, c.Notification.Page.MaxLimit)
+	}
+	if c.Notification.Page.MaxLimit > MaxNotificationPageLimit {
+		add("notification.page.max_limit 不能超过 %d，当前为 %d",
+			MaxNotificationPageLimit, c.Notification.Page.MaxLimit)
+	}
+	if c.Notification.Consumer.Prefetch < 1 || c.Notification.Consumer.Prefetch > MaxConsumerPrefetch {
+		add("notification.consumer.prefetch 必须在 1-%d 之间，当前为 %d",
+			MaxConsumerPrefetch, c.Notification.Consumer.Prefetch)
+	}
+	validatePositive(add, "notification.consumer.amqp_timeout", c.Notification.Consumer.AMQPTimeout)
+	validatePositive(add, "notification.consumer.db_timeout", c.Notification.Consumer.DBTimeout)
+	if c.Notification.Consumer.RetryBackoff < MinPollInterval {
+		add("notification.consumer.retry_backoff 至少为 %s，当前为 %s",
+			MinPollInterval, c.Notification.Consumer.RetryBackoff)
+	}
+	if c.Notification.Consumer.MaxRetryBackoff < c.Notification.Consumer.RetryBackoff {
+		add("notification.consumer.max_retry_backoff 不能小于 notification.consumer.retry_backoff（%s），当前为 %s",
+			c.Notification.Consumer.RetryBackoff, c.Notification.Consumer.MaxRetryBackoff)
+	}
+
+	// Feed 参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Feed.Page.DefaultLimit < 1 {
+		add("feed.page.default_limit 至少为 1，当前为 %d", c.Feed.Page.DefaultLimit)
+	}
+	if c.Feed.Page.MaxLimit < c.Feed.Page.DefaultLimit {
+		add("feed.page.max_limit 不能小于 feed.page.default_limit（%d），当前为 %d",
+			c.Feed.Page.DefaultLimit, c.Feed.Page.MaxLimit)
+	}
+	if c.Feed.Page.MaxLimit > MaxFeedPageLimit {
+		add("feed.page.max_limit 不能超过 %d，当前为 %d",
+			MaxFeedPageLimit, c.Feed.Page.MaxLimit)
+	}
+	validatePositive(add, "feed.read.timeout", c.Feed.Read.Timeout)
+	validatePositive(add, "feed.rebuild.timeout", c.Feed.Rebuild.Timeout)
+	validatePositive(add, "feed.rebuild.lock_ttl", c.Feed.Rebuild.LockTTL)
+	if c.Feed.Rebuild.Timeout > 0 && c.Feed.Read.Timeout > 0 &&
+		c.Feed.Read.Timeout <= c.Feed.Rebuild.Timeout {
+		add("feed.read.timeout 必须大于 feed.rebuild.timeout（%s），当前为 %s",
+			c.Feed.Rebuild.Timeout, c.Feed.Read.Timeout)
+	}
+	if c.Feed.Rebuild.Timeout > 0 && c.Feed.Rebuild.LockTTL > 0 &&
+		c.Feed.Rebuild.LockTTL < c.Feed.Rebuild.Timeout {
+		add("feed.rebuild.lock_ttl 不能小于 feed.rebuild.timeout（%s），当前为 %s",
+			c.Feed.Rebuild.Timeout, c.Feed.Rebuild.LockTTL)
+	}
+	if c.Feed.Consumer.Prefetch < 1 || c.Feed.Consumer.Prefetch > MaxConsumerPrefetch {
+		add("feed.consumer.prefetch 必须在 1-%d 之间，当前为 %d",
+			MaxConsumerPrefetch, c.Feed.Consumer.Prefetch)
+	}
+	validatePositive(add, "feed.consumer.amqp_timeout", c.Feed.Consumer.AMQPTimeout)
+	validatePositive(add, "feed.consumer.db_timeout", c.Feed.Consumer.DBTimeout)
+	validatePositive(add, "feed.consumer.redis_timeout", c.Feed.Consumer.RedisTimeout)
+	if c.Feed.Consumer.RetryBackoff < MinPollInterval {
+		add("feed.consumer.retry_backoff 至少为 %s，当前为 %s",
+			MinPollInterval, c.Feed.Consumer.RetryBackoff)
+	}
+	if c.Feed.Consumer.MaxRetryBackoff < c.Feed.Consumer.RetryBackoff {
+		add("feed.consumer.max_retry_backoff 不能小于 feed.consumer.retry_backoff（%s），当前为 %s",
+			c.Feed.Consumer.RetryBackoff, c.Feed.Consumer.MaxRetryBackoff)
+	}
+
+	for _, proxy := range c.App.TrustedProxies {
+		if err := validateTrustedProxy(proxy); err != nil {
+			add("app.trusted_proxies 第 %q 项不合法: %v", proxy, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// validateTrustedProxy 校验单个可信代理配置，只接受具体 IP 或 CIDR。
+func validateTrustedProxy(proxy string) error {
+	trimmed := strings.TrimSpace(proxy)
+	if trimmed == "" {
+		return errors.New("不能为空")
+	}
+	if trimmed != proxy {
+		return errors.New("不能包含首尾空白")
+	}
+	if trimmed == "*" {
+		return errors.New("不允许信任全部来源")
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		return nil
+	}
+	_, network, err := net.ParseCIDR(trimmed)
+	if err != nil {
+		return errors.New("必须是 IP 或 CIDR")
+	}
+	if ones, bits := network.Mask.Size(); ones == 0 {
+		return fmt.Errorf("不允许信任全部来源（%d 位网段掩码为 0）", bits)
+	}
+	return nil
+}
+
+// validateHotScore 校验热度公式参数的安全范围，且要求至少一个权重为正。
+func validateHotScore(add func(string, ...any), score HotScoreConfig) {
+	weights := []struct {
+		name  string
+		value float64
+	}{
+		{"hot.score.like_weight", score.LikeWeight},
+		{"hot.score.comment_weight", score.CommentWeight},
+		{"hot.score.collect_weight", score.CollectWeight},
+	}
+	positive := false
+	for _, weight := range weights {
+		if math.IsNaN(weight.value) || math.IsInf(weight.value, 0) {
+			add("%s 必须是有限数，当前为 %v", weight.name, weight.value)
+			continue
+		}
+		if weight.value < 0 || weight.value > MaxHotScoreWeight {
+			add("%s 必须在 [0, %g] 内，当前为 %v", weight.name, MaxHotScoreWeight, weight.value)
+			continue
+		}
+		if weight.value > 0 {
+			positive = true
+		}
+	}
+	if !positive {
+		add("hot.score 至少需要一个正权重")
+	}
+	if math.IsNaN(score.SmoothingHours) || math.IsInf(score.SmoothingHours, 0) ||
+		score.SmoothingHours < MinHotScoreSmoothingHours || score.SmoothingHours > MaxHotScoreSmoothingHours {
+		add("hot.score.smoothing_hours 必须为 [%g, %g] 内的有限数，当前为 %v",
+			MinHotScoreSmoothingHours, MaxHotScoreSmoothingHours, score.SmoothingHours)
+	}
+	if math.IsNaN(score.Exponent) || math.IsInf(score.Exponent, 0) ||
+		score.Exponent <= 0 || score.Exponent > MaxHotScoreExponent {
+		add("hot.score.exponent 必须为 (0, %g] 内的有限数，当前为 %v", MaxHotScoreExponent, score.Exponent)
+	}
+}
+
+// ValidateAuth 校验 HTTP 服务特有的认证与限流配置。
+// 与 Validate 分开，使不提供 JWT 密钥的迁移命令仍可执行。
+func (c *Config) ValidateAuth() error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	if len(c.Auth.JWTSecret) < MinJWTSecretBytes {
+		add("auth.jwt_secret 至少需要 %d 字节，当前为 %d 字节；可通过 GOPULSE_AUTH_JWT_SECRET 注入",
+			MinJWTSecretBytes, len(c.Auth.JWTSecret))
+	}
+	if strings.TrimSpace(c.Auth.JWTIssuer) == "" {
+		add("auth.jwt_issuer 不能为空")
+	}
+	if c.Auth.TokenTTL < time.Second {
+		add("auth.token_ttl 至少为 1s，当前为 %s", c.Auth.TokenTTL)
+	}
+	if c.Auth.MaxBodyBytes <= 0 {
+		add("auth.max_body_bytes 必须为正整数，当前为 %d", c.Auth.MaxBodyBytes)
+	}
+	if c.Auth.RateLimit.Window < time.Second {
+		add("auth.rate_limit.window 至少为 1s，当前为 %s", c.Auth.RateLimit.Window)
+	}
+	validatePositiveInt(add, "auth.rate_limit.register_ip_limit", c.Auth.RateLimit.RegisterIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.login_ip_limit", c.Auth.RateLimit.LoginIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.login_username_limit", c.Auth.RateLimit.LoginUsernameLimit)
+
+	return errors.Join(errs...)
+}
+
+func validatePositiveInt(add func(string, ...any), name string, value int) {
+	if value <= 0 {
+		add("%s 必须为正整数，当前为 %d", name, value)
+	}
+}
+
+func validatePositive(add func(string, ...any), name string, value time.Duration) {
+	if value <= 0 {
+		add("%s 必须大于 0，当前为 %s", name, value)
+	}
+}
+
+func setDefaults(v *viper.Viper) {
+	v.SetDefault("app.env", EnvDevelopment)
+	v.SetDefault("app.port", 8080)
+	v.SetDefault("app.read_timeout", 10*time.Second)
+	v.SetDefault("app.write_timeout", 15*time.Second)
+	v.SetDefault("app.idle_timeout", 60*time.Second)
+	v.SetDefault("app.shutdown_timeout", 10*time.Second)
+	v.SetDefault("app.trusted_proxies", []string{})
+
+	v.SetDefault("log.level", "info")
+	v.SetDefault("log.format", "console")
+
+	v.SetDefault("health.timeout", 2*time.Second)
+
+	v.SetDefault("mysql.host", "127.0.0.1")
+	v.SetDefault("mysql.port", 3306)
+	v.SetDefault("mysql.user", "gopulse")
+	v.SetDefault("mysql.password", "gopulse123456")
+	v.SetDefault("mysql.database", "gopulse")
+	v.SetDefault("mysql.max_open_conns", 20)
+	v.SetDefault("mysql.max_idle_conns", 10)
+	v.SetDefault("mysql.conn_max_lifetime", 30*time.Minute)
+	v.SetDefault("mysql.ping_timeout", 3*time.Second)
+
+	v.SetDefault("redis.addr", "127.0.0.1:6379")
+	v.SetDefault("redis.password", "")
+	v.SetDefault("redis.db", 0)
+	v.SetDefault("redis.dial_timeout", 3*time.Second)
+	v.SetDefault("redis.ping_timeout", 3*time.Second)
+
+	v.SetDefault("rabbitmq.url", "amqp://gopulse:gopulse123456@127.0.0.1:5672/gopulse")
+	v.SetDefault("rabbitmq.dial_timeout", 5*time.Second)
+
+	v.SetDefault("snowflake.node_id", 1)
+
+	v.SetDefault("auth.jwt_secret", "")
+	v.SetDefault("auth.jwt_issuer", "gopulse")
+	v.SetDefault("auth.token_ttl", 24*time.Hour)
+	v.SetDefault("auth.max_body_bytes", 16384)
+	v.SetDefault("auth.rate_limit.window", time.Minute)
+	v.SetDefault("auth.rate_limit.register_ip_limit", 5)
+	v.SetDefault("auth.rate_limit.login_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.login_username_limit", 10)
+
+	v.SetDefault("post.max_body_bytes", 32768)
+	v.SetDefault("post.page.default_limit", 20)
+	v.SetDefault("post.page.max_limit", 50)
+
+	v.SetDefault("interaction.max_body_bytes", 16384)
+	v.SetDefault("interaction.page.default_limit", 20)
+	v.SetDefault("interaction.page.max_limit", 50)
+
+	v.SetDefault("hot.page.default_limit", 20)
+	v.SetDefault("hot.page.max_limit", 50)
+	v.SetDefault("hot.read.timeout", 10*time.Second)
+	v.SetDefault("hot.materialize.interval", 5*time.Minute)
+	v.SetDefault("hot.materialize.timeout", 5*time.Second)
+	v.SetDefault("hot.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("hot.rank_ttl", 30*time.Minute)
+	v.SetDefault("hot.score.like_weight", 1.0)
+	v.SetDefault("hot.score.comment_weight", 3.0)
+	v.SetDefault("hot.score.collect_weight", 2.0)
+	v.SetDefault("hot.score.smoothing_hours", 2.0)
+	v.SetDefault("hot.score.exponent", 1.2)
+
+	v.SetDefault("relay.poll_interval", time.Second)
+	v.SetDefault("relay.max_backoff", 30*time.Second)
+	v.SetDefault("relay.batch_size", 100)
+	v.SetDefault("relay.publish_timeout", 5*time.Second)
+	v.SetDefault("relay.db_timeout", 5*time.Second)
+
+	v.SetDefault("notification.page.default_limit", 20)
+	v.SetDefault("notification.page.max_limit", 50)
+	v.SetDefault("notification.consumer.prefetch", 10)
+	v.SetDefault("notification.consumer.amqp_timeout", 5*time.Second)
+	v.SetDefault("notification.consumer.db_timeout", 5*time.Second)
+	v.SetDefault("notification.consumer.retry_backoff", time.Second)
+	v.SetDefault("notification.consumer.max_retry_backoff", 30*time.Second)
+
+	v.SetDefault("feed.page.default_limit", 20)
+	v.SetDefault("feed.page.max_limit", 50)
+	v.SetDefault("feed.read.timeout", 10*time.Second)
+	v.SetDefault("feed.rebuild.lock_ttl", 10*time.Second)
+	v.SetDefault("feed.rebuild.timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.prefetch", 10)
+	v.SetDefault("feed.consumer.amqp_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.db_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.redis_timeout", 5*time.Second)
+	v.SetDefault("feed.consumer.retry_backoff", time.Second)
+	v.SetDefault("feed.consumer.max_retry_backoff", 30*time.Second)
+}
