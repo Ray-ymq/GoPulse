@@ -11,6 +11,7 @@ import { request, StaleSessionError, unknownResult } from '../api/http'
 import type { Post } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
 import { session } from '../auth/session'
+import { queryClient } from '../app/queryClient'
 import { Dialog, Failure } from '../components/ui/UI'
 import { useFeedback } from '../app/Feedback'
 import { codepoints, contentError } from '../lib/utils'
@@ -72,6 +73,14 @@ function ComposeSession() {
         auth: true,
       })
       if (!session.owns(captured)) return
+      void queryClient.invalidateQueries({
+        queryKey: ['user', post.author.id],
+        exact: true,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['user-posts', post.author.id],
+        exact: true,
+      })
       clear()
       navigate(`/posts/${post.id}`, { state: { from: location.pathname } })
       feedback('已发布')

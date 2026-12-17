@@ -71,6 +71,14 @@ function Profile({ user }: { user: User }) {
       })
       if (session.owns(captured)) {
         queryClient.setQueryData(sessionKey(auth.snapshot.epoch, 'me'), result)
+        void queryClient.invalidateQueries({
+          queryKey: ['user', result.id],
+          exact: true,
+        })
+        void queryClient.invalidateQueries({
+          queryKey: ['user-posts', result.id],
+          exact: true,
+        })
         feedback('资料已保存')
       }
     } catch (failure) {

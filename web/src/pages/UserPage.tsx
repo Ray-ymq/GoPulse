@@ -104,7 +104,7 @@ function FollowButton({ user }: { user: PublicUser }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>()
   async function toggle() {
-    if (busy || !state.data) return
+    if (busy || !state.data || !auth.user) return
     const captured = session.get(),
       following = state.data.following
     setBusy(true)
@@ -119,9 +119,13 @@ function FollowButton({ user }: { user: PublicUser }) {
       })
       if (!session.owns(captured)) return
       queryClient.setQueryData<FollowState>(key, result)
-      // 关注关系影响公开主页计数与关注流缓存。
+      // 关注关系影响双方的主页计数与关注流缓存。
       void queryClient.invalidateQueries({
         queryKey: ['user', user.id],
+        exact: true,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['user', auth.user.id],
         exact: true,
       })
       void queryClient.invalidateQueries({

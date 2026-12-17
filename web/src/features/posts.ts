@@ -50,18 +50,20 @@ export function patchPost(id: string, patch: Partial<Post>) {
       )
     )
       continue
-    queryClient.setQueryData<InfiniteData<Page<Post>>>(key, (old) =>
-      old
-        ? {
-            ...old,
-            pages: old.pages.map((page) => ({
-              ...page,
-              items: page.items.map((post) =>
-                post.id === id ? { ...post, ...patch } : post,
-              ),
-            })),
-          }
-        : old,
-    )
+    const old = queryClient.getQueryData<InfiniteData<Page<Post>>>(key)
+    if (!old) continue
+    const data = {
+      ...old,
+      pages: old.pages.map((page) => ({
+        ...page,
+        items: page.items.map((post) =>
+          post.id === id ? { ...post, ...patch } : post,
+        ),
+      })),
+    }
+    if (query.state.isInvalidated) {
+      // 保留失效标记及请求取消时的恢复状态。
+      query.setState({ data })
+    } else queryClient.setQueryData(key, data)
   }
 }
