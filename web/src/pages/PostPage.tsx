@@ -189,6 +189,10 @@ function Comments({
   const target = /^#comment-([1-9][0-9]*)$/.exec(location.hash)?.[1],
     found = target && [...items, ...pending].some((item) => item.id === target)
   useEffect(() => {
+    if (location.hash === '#comments')
+      document.getElementById('comments')?.scrollIntoView({ block: 'start' })
+  }, [location.hash])
+  useEffect(() => {
     if (found)
       document
         .getElementById(`comment-${target}`)

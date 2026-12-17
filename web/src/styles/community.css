@@ -1240,6 +1240,7 @@
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }

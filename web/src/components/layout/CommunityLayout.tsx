@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -63,15 +63,17 @@ export default function CommunityLayout() {
     navigate,
   ])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const store = positions.current
     const path = location.pathname
     el.scrollTop = store[path] ?? 0
-    return () => {
+    const savePosition = () => {
       store[path] = el.scrollTop
     }
+    el.addEventListener('scroll', savePosition, { passive: true })
+    return () => el.removeEventListener('scroll', savePosition)
   }, [location.pathname])
 
   const unreadCount = unread.data?.unread_count ?? 0
