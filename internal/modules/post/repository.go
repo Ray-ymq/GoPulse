@@ -71,7 +71,7 @@ func (r *Repository) FindByID(ctx context.Context, postID int64) (*Item, error) 
 		SELECT `+postColumns+`, `+authorColumns+`
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.id = ? AND p.status = 0`, postID)
+		WHERE p.id = ? AND p.status = 0 AND u.status <> 2`, postID)
 
 	item, err := scanItem(row)
 	if err != nil {
@@ -88,7 +88,7 @@ func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error
 		SELECT ` + postColumns + `, ` + authorColumns + `
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.status = 0`)
+		WHERE p.status = 0 AND u.status <> 2`)
 
 	args := make([]any, 0, 3)
 	if params.AuthorID != 0 {
@@ -138,10 +138,10 @@ func (r *Repository) FindAuthor(ctx context.Context, userID int64) (*Author, err
 	return &a, nil
 }
 
-// UserExists 用一次主键查询确认用户存在，不区分账号状态。
+// UserExists 用一次主键查询确认用户存在且未注销。
 func (r *Repository) UserExists(ctx context.Context, userID int64) (bool, error) {
 	var found int
-	err := r.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ?", userID).Scan(&found)
+	err := r.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ? AND status <> 2", userID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

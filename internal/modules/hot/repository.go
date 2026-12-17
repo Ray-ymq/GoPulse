@@ -22,7 +22,7 @@ const (
 		       / POW(GREATEST(TIMESTAMPDIFF(MICROSECOND, p.created_at, ?), 0) / 3600000000.0
 		             + CAST(? AS DOUBLE), CAST(? AS DOUBLE)) AS score
 		FROM posts p
-		JOIN users u ON u.id = p.user_id
+		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		WHERE p.status = 0
 		  AND p.created_at >= ?
 		ORDER BY score DESC, p.id DESC
@@ -87,7 +87,7 @@ func (r *Repository) VisiblePosts(ctx context.Context, ids []int64) ([]post.Item
 	query := `
 		SELECT ` + postColumns + `, ` + authorColumns + `
 		FROM posts p
-		JOIN users u ON u.id = p.user_id
+		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		WHERE p.status = 0
 		  AND p.id IN (` + strings.Join(placeholders, ", ") + `)`
 
@@ -125,7 +125,7 @@ func (r *Repository) FallbackTop(ctx context.Context, reference time.Time, limit
 		       / POW(GREATEST(TIMESTAMPDIFF(MICROSECOND, p.created_at, ?), 0) / 3600000000.0
 		             + CAST(? AS DOUBLE), CAST(? AS DOUBLE)) AS score
 		FROM posts p
-		JOIN users u ON u.id = p.user_id
+		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		WHERE p.status = 0
 		  AND p.created_at >= ?
 		ORDER BY score DESC, p.id DESC

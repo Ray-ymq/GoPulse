@@ -29,11 +29,20 @@ func NewRepository(db *sql.DB) *Repository {
 // 主键冲突表示同一事件重复投递：不修改任何列，尤其不能把 is_read 重置为 0。
 // 非主键冲突的错误照常返回，不使用 INSERT IGNORE。
 func (r *Repository) Insert(ctx context.Context, n *Notification) error {
+	if n.ID <= 0 || n.ReceiverID <= 0 || n.ActorID <= 0 {
+		return fmt.Errorf("通知参数无效")
+	}
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-		ON DUPLICATE KEY UPDATE id = id`,
+		SELECT ?, ?, ?, ?, ?, ?, 0, ? FROM DUAL
+		WHERE EXISTS (
+			SELECT 1 FROM users actor
+			JOIN users receiver ON receiver.id = ?
+			WHERE actor.id = ? AND actor.status = 0 AND receiver.status = 0
+		)
+		ON DUPLICATE KEY UPDATE notifications.id = notifications.id`,
 		n.ID, n.ReceiverID, n.ActorID, n.Type, n.PostID, n.CommentID, n.CreatedAt,
+		n.ReceiverID, n.ActorID,
 	)
 	if err != nil {
 		return fmt.Errorf("写入通知: %w", err)
@@ -48,7 +57,7 @@ func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error
 	query.WriteString(`
 		SELECT ` + notificationColumns + `, ` + actorColumns + `
 		FROM notifications n
-		JOIN users u ON u.id = n.actor_id
+		JOIN users u ON u.id = n.actor_id AND u.status <> 2
 		WHERE n.receiver_id = ?`)
 
 	args := make([]any, 0, 3)
@@ -89,8 +98,11 @@ func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error
 // UnreadCount 统计当前用户的未读通知数，走 idx_receiver_read(receiver_id, is_read, id)。
 func (r *Repository) UnreadCount(ctx context.Context, receiverID int64) (int64, error) {
 	var count int64
-	if err := r.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM notifications WHERE receiver_id = ? AND is_read = 0", receiverID,
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM notifications n
+		JOIN users u ON u.id = n.actor_id AND u.status <> 2
+		WHERE n.receiver_id = ? AND n.is_read = 0`, receiverID,
 	).Scan(&count); err != nil {
 		return 0, fmt.Errorf("统计未读通知: %w", err)
 	}

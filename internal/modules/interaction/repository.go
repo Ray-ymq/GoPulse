@@ -63,7 +63,7 @@ func (r *Repository) TargetAuthor(ctx context.Context, postID int64) (int64, err
 		SELECT p.user_id
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.id = ? AND p.status = 0`, postID).Scan(&authorID)
+		WHERE p.id = ? AND p.status = 0 AND u.status <> 2`, postID).Scan(&authorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -157,7 +157,7 @@ func (r *Repository) ListComments(ctx context.Context, postID, cursor int64, lim
 		SELECT ` + commentColumns + `, ` + authorColumns + `
 		FROM comments c
 		JOIN users u ON u.id = c.user_id
-		WHERE c.post_id = ? AND c.status = 0`)
+		WHERE c.post_id = ? AND c.status = 0 AND u.status <> 2`)
 
 	args := make([]any, 0, 3)
 	args = append(args, postID)
@@ -321,7 +321,7 @@ func (r *Repository) listPosts(
 		FROM ` + string(table) + ` l
 		JOIN posts p ON p.id = l.post_id
 		JOIN users u ON u.id = p.user_id
-		WHERE l.user_id = ? AND p.status = 0`)
+		WHERE l.user_id = ? AND p.status = 0 AND u.status <> 2`)
 
 	args := make([]any, 0, 3)
 	args = append(args, userID)
@@ -416,7 +416,7 @@ func readVisibleCount(ctx context.Context, tx *sql.Tx, postID int64, col countCo
 		SELECT p.`+string(col)+`
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.id = ? AND p.status = 0
+		WHERE p.id = ? AND p.status = 0 AND u.status <> 2
 		FOR SHARE OF p`, postID).Scan(&count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound

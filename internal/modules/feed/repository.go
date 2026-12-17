@@ -62,7 +62,7 @@ func (r *Repository) RebuildCandidates(ctx context.Context, followerID int64, li
 		SELECT p.id, p.created_at
 		FROM follows f
 		JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
-		JOIN users u ON u.id = p.user_id
+		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		WHERE f.follower_id = ?
 		ORDER BY p.created_at DESC, p.id DESC
 		LIMIT ?`,
@@ -111,7 +111,7 @@ func (r *Repository) VisiblePosts(ctx context.Context, followerID int64, ids []i
 	query := `
 		SELECT ` + postColumns + `, ` + authorColumns + `
 		FROM posts p
-		JOIN users u ON u.id = p.user_id
+		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		JOIN follows f ON f.follower_id = ? AND f.followee_id = p.user_id
 		WHERE p.status = 0
 		  AND p.id IN (` + strings.Join(placeholders, ", ") + `)`
@@ -145,7 +145,7 @@ func (r *Repository) FallbackPage(ctx context.Context, followerID int64, cursor 
 			SELECT p.id, p.created_at
 			FROM follows f
 			JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
-			JOIN users u ON u.id = p.user_id
+			JOIN users u ON u.id = p.user_id AND u.status <> 2
 			WHERE f.follower_id = ?
 			ORDER BY p.created_at DESC, p.id DESC
 			LIMIT ?
@@ -153,7 +153,7 @@ func (r *Repository) FallbackPage(ctx context.Context, followerID int64, cursor 
 		SELECT ` + postColumns + `, ` + authorColumns + `
 		FROM candidate_window w
 		JOIN posts p ON p.id = w.id AND p.status = 0
-		JOIN users u ON u.id = p.user_id`)
+		JOIN users u ON u.id = p.user_id AND u.status <> 2`)
 
 	args := make([]any, 0, 7)
 	args = append(args, followerID, maxCandidates)
