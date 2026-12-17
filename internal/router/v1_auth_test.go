@@ -153,6 +153,7 @@ func TestWriteRoutesRejectDisabledAccount(t *testing.T) {
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
 		{http.MethodPut, "/api/v1/users/" + target + "/follow", ""},
 		{http.MethodDelete, "/api/v1/users/" + target + "/follow", ""},
+		{http.MethodGet, "/api/v1/users/" + target + "/follow", ""},
 		{http.MethodPut, "/api/v1/posts/" + target + "/like", ""},
 		{http.MethodDelete, "/api/v1/posts/" + target + "/like", ""},
 		{http.MethodPut, "/api/v1/posts/" + target + "/collect", ""},

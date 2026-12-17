@@ -37,6 +37,7 @@ func newHandlerEngine(t *testing.T, store Store, actorID int64) *gin.Engine {
 	})
 
 	v1 := engine.Group("/api/v1")
+	v1.GET("/users/:userId/follow", handler.Following)
 	v1.PUT("/users/:userId/follow", handler.Follow)
 	v1.DELETE("/users/:userId/follow", handler.Unfollow)
 	return engine
@@ -118,13 +119,13 @@ func TestFollowHandlerRequiresIdentity(t *testing.T) {
 	store.statuses[8] = StatusActive
 	engine := newHandlerEngine(t, store, 0)
 
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		recorder, env := doRequest(t, engine, method, "/api/v1/users/8/follow")
 		if recorder.Code != http.StatusUnauthorized || env.Code != 40101 {
 			t.Fatalf("%s 状态码 = %d, code = %d, want 401/40101", method, recorder.Code, env.Code)
 		}
 	}
-	if store.createCalls != 0 || store.deleteCalls != 0 {
+	if store.createCalls != 0 || store.deleteCalls != 0 || store.existsCalls != 0 {
 		t.Error("未登录请求不应访问存储")
 	}
 }
@@ -191,6 +192,79 @@ func TestFollowHandlerMapsStoreFailure(t *testing.T) {
 	engine := newHandlerEngine(t, store, 7)
 
 	recorder, env := doRequest(t, engine, http.MethodPut, "/api/v1/users/8/follow")
+	if recorder.Code != http.StatusServiceUnavailable || env.Code != 50301 {
+		t.Fatalf("状态码 = %d, code = %d, want 503/50301", recorder.Code, env.Code)
+	}
+}
+
+func TestFollowingHandlerReturnsState(t *testing.T) {
+	store := newFakeStore()
+	store.statuses[8] = StatusActive
+	engine := newHandlerEngine(t, store, 7)
+
+	recorder, env := doRequest(t, engine, http.MethodGet, "/api/v1/users/8/follow")
+	if recorder.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("未关注状态码 = %d, code = %d, want 200/0", recorder.Code, env.Code)
+	}
+	var data struct {
+		Following bool `json:"following"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("解析 data 失败: %v", err)
+	}
+	if data.Following {
+		t.Error("未关注时 following 应为 false")
+	}
+
+	store.follows[[2]int64{7, 8}] = Follow{ID: 1, FollowerID: 7, FolloweeID: 8}
+	recorder, env = doRequest(t, engine, http.MethodGet, "/api/v1/users/8/follow")
+	if recorder.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("已关注状态码 = %d, code = %d, want 200/0", recorder.Code, env.Code)
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("解析 data 失败: %v", err)
+	}
+	if !data.Following {
+		t.Error("已关注时 following 应为 true")
+	}
+}
+
+func TestFollowingHandlerRejectsSelfAndInvalidUserID(t *testing.T) {
+	store := newFakeStore()
+	engine := newHandlerEngine(t, store, 7)
+
+	recorder, env := doRequest(t, engine, http.MethodGet, "/api/v1/users/7/follow")
+	if recorder.Code != http.StatusBadRequest || env.Code != 40001 {
+		t.Fatalf("状态码 = %d, code = %d, want 400/40001", recorder.Code, env.Code)
+	}
+	for _, id := range []string{"abc", "0", "01", "-1"} {
+		recorder, env := doRequest(t, engine, http.MethodGet, "/api/v1/users/"+id+"/follow")
+		if recorder.Code != http.StatusBadRequest || env.Code != 40001 {
+			t.Fatalf("id=%q 状态码 = %d, code = %d, want 400/40001", id, recorder.Code, env.Code)
+		}
+	}
+}
+
+func TestFollowingHandlerTargetNotFound(t *testing.T) {
+	store := newFakeStore()
+	store.statuses[9] = StatusDisabled
+	engine := newHandlerEngine(t, store, 7)
+
+	for _, id := range []string{"404", "9"} {
+		recorder, env := doRequest(t, engine, http.MethodGet, "/api/v1/users/"+id+"/follow")
+		if recorder.Code != http.StatusNotFound || env.Code != 40401 {
+			t.Fatalf("id=%q 状态码 = %d, code = %d, want 404/40401", id, recorder.Code, env.Code)
+		}
+	}
+}
+
+func TestFollowingHandlerMapsStoreFailure(t *testing.T) {
+	store := newFakeStore()
+	store.statuses[8] = StatusActive
+	store.existsErr = errors.New("connection refused")
+	engine := newHandlerEngine(t, store, 7)
+
+	recorder, env := doRequest(t, engine, http.MethodGet, "/api/v1/users/8/follow")
 	if recorder.Code != http.StatusServiceUnavailable || env.Code != 50301 {
 		t.Fatalf("状态码 = %d, code = %d, want 503/50301", recorder.Code, env.Code)
 	}

@@ -20,6 +20,8 @@ type Store interface {
 	Delete(ctx context.Context, followerID, followeeID int64) error
 	// TargetStatus 查询目标账号状态，账号不存在返回 ErrNotFound。
 	TargetStatus(ctx context.Context, userID int64) (Status, error)
+	// Exists 查询关注关系是否存在。
+	Exists(ctx context.Context, followerID, followeeID int64) (bool, error)
 }
 
 // FeedInvalidator 是关注关系变化后失效关注者 Feed 缓存的窄接口。
@@ -68,16 +70,8 @@ func (s *Service) Follow(ctx context.Context, followerID, followeeID int64) erro
 	if followerID == followeeID {
 		return invalid("不能关注自己")
 	}
-
-	status, err := s.repo.TargetStatus(ctx, followeeID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrNotFound
-		}
-		return fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	if status != StatusActive {
-		return ErrNotFound
+	if err := s.requireActiveTarget(ctx, followeeID); err != nil {
+		return err
 	}
 
 	// 关系 ID 与事件 ID 各自生成；created_at 显式写入当前 UTC 毫秒时间。
@@ -102,6 +96,37 @@ func (s *Service) Follow(ctx context.Context, followerID, followeeID int64) erro
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	s.invalidateFeed(ctx, followerID)
+	return nil
+}
+
+// Following 查询关注者是否已关注目标用户。
+// 关注自己不合法；目标用户不存在或已禁用统一返回 ErrNotFound。
+func (s *Service) Following(ctx context.Context, followerID, followeeID int64) (bool, error) {
+	if followerID == followeeID {
+		return false, invalid("不能关注自己")
+	}
+	if err := s.requireActiveTarget(ctx, followeeID); err != nil {
+		return false, err
+	}
+	following, err := s.repo.Exists(ctx, followerID, followeeID)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return following, nil
+}
+
+// requireActiveTarget 校验目标用户存在且可被关注。
+func (s *Service) requireActiveTarget(ctx context.Context, followeeID int64) error {
+	status, err := s.repo.TargetStatus(ctx, followeeID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if status != StatusActive {
+		return ErrNotFound
+	}
 	return nil
 }
 

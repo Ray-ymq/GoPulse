@@ -93,3 +93,16 @@ func (r *Repository) TargetStatus(ctx context.Context, userID int64) (Status, er
 	}
 	return status, nil
 }
+
+// Exists 查询关注关系是否存在，供关注状态读取使用。
+func (r *Repository) Exists(ctx context.Context, followerID, followeeID int64) (bool, error) {
+	var exists int
+	err := r.db.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?)",
+		followerID, followeeID,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("查询关注关系: %w", err)
+	}
+	return exists == 1, nil
+}

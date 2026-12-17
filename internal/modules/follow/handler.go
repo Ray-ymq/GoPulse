@@ -45,6 +45,20 @@ func (h *Handler) Unfollow(c *gin.Context) {
 	response.OK(c, followState{Following: false})
 }
 
+// Following 处理 GET /api/v1/users/:userId/follow，返回当前用户是否已关注目标用户。
+func (h *Handler) Following(c *gin.Context) {
+	identity, targetID, ok := h.resolve(c)
+	if !ok {
+		return
+	}
+	following, err := h.svc.Following(c.Request.Context(), identity.UserID, targetID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, followState{Following: following})
+}
+
 // resolve 读取鉴权身份与路径中的目标用户 ID，失败时已写入响应。
 func (h *Handler) resolve(c *gin.Context) (auth.Identity, int64, bool) {
 	identity, ok := auth.IdentityFromContext(c.Request.Context())

@@ -22,9 +22,11 @@ type fakeStore struct {
 	createErr error
 	deleteErr error
 	statusErr error
+	existsErr error
 
 	createCalls int
 	deleteCalls int
+	existsCalls int
 }
 
 func newFakeStore() *fakeStore {
@@ -73,6 +75,17 @@ func (f *fakeStore) TargetStatus(_ context.Context, userID int64) (Status, error
 		return 0, ErrNotFound
 	}
 	return status, nil
+}
+
+func (f *fakeStore) Exists(_ context.Context, followerID, followeeID int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.existsCalls++
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	_, ok := f.follows[[2]int64{followerID, followeeID}]
+	return ok, nil
 }
 
 func newTestService(t *testing.T, mutate ...func(*fakeStore)) (*Service, *fakeStore) {
@@ -158,6 +171,71 @@ func TestFollowRequiresActiveTarget(t *testing.T) {
 	}
 	if store.createCalls != 0 {
 		t.Error("目标不可关注时不应写入关系与事件")
+	}
+}
+
+func TestFollowingReadsRelation(t *testing.T) {
+	svc, store := newTestService(t)
+	ctx := context.Background()
+
+	// 未关注返回 false。
+	following, err := svc.Following(ctx, 7, 8)
+	if err != nil || following {
+		t.Fatalf("Following(7, 8) = %t, %v; want false, nil", following, err)
+	}
+
+	if err := svc.Follow(ctx, 7, 8); err != nil {
+		t.Fatalf("关注失败: %v", err)
+	}
+	following, err = svc.Following(ctx, 7, 8)
+	if err != nil || !following {
+		t.Fatalf("关注后 Following(7, 8) = %t, %v; want true, nil", following, err)
+	}
+
+	// 取关后恢复 false。
+	if err := svc.Unfollow(ctx, 7, 8); err != nil {
+		t.Fatalf("取关失败: %v", err)
+	}
+	following, err = svc.Following(ctx, 7, 8)
+	if err != nil || following {
+		t.Fatalf("取关后 Following(7, 8) = %t, %v; want false, nil", following, err)
+	}
+	if store.existsCalls != 3 {
+		t.Errorf("existsCalls = %d, want 3", store.existsCalls)
+	}
+}
+
+func TestFollowingValidatesTarget(t *testing.T) {
+	svc, store := newTestService(t)
+	ctx := context.Background()
+
+	var validation *ValidationError
+	if _, err := svc.Following(ctx, 7, 7); !errors.As(err, &validation) {
+		t.Fatalf("查询自己应返回 ValidationError，实际为 %v", err)
+	}
+	for _, targetID := range []int64{404, 9} {
+		if _, err := svc.Following(ctx, 7, targetID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("目标 %d 应返回 ErrNotFound，实际为 %v", targetID, err)
+		}
+	}
+	if store.existsCalls != 0 {
+		t.Error("目标不可查询时不应读取关注关系")
+	}
+}
+
+func TestFollowingMapsStoreFailure(t *testing.T) {
+	svc, _ := newTestService(t, func(f *fakeStore) { f.existsErr = errors.New("connection refused") })
+
+	if _, err := svc.Following(context.Background(), 7, 8); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("依赖失败应返回 ErrUnavailable，实际为 %v", err)
+	}
+}
+
+func TestFollowingReportsUnavailableTargetStatus(t *testing.T) {
+	svc, _ := newTestService(t, func(f *fakeStore) { f.statusErr = errors.New("connection refused") })
+
+	if _, err := svc.Following(context.Background(), 7, 8); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("状态查询失败应返回 ErrUnavailable，实际为 %v", err)
 	}
 }
 
