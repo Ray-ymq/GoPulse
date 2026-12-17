@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - main-refactor
+      - 'develop/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  commits:
+    name: Commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install commitlint
+        run: npm ci --ignore-scripts
+      - name: Validate pull request commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run commitlint -- --from "$BASE_SHA" --to "$HEAD_SHA"
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Run backend checks
+        run: make ci-backend
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Run frontend checks
+        run: make web-check
+
+  browser:
+    name: Web browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Run browser smoke
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npm run dev -- --host 127.0.0.1 > /tmp/gopulse-vite.log 2>&1 &
+          server_pid=$!
+          cleanup() {
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:3000/ > /dev/null; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null || [ "$attempt" -eq 30 ]; then
+              cat /tmp/gopulse-vite.log
+              exit 1
+            fi
+            sleep 1
+          done
+          GOPULSE_WEB_URL=http://127.0.0.1:3000 npm run test:browser
+
+  result:
+    name: CI result
+    if: always()
+    needs: [commits, backend, frontend, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all applicable checks to succeed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMITS_RESULT: ${{ needs.commits.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: |
+          set -euo pipefail
+          require_result() {
+            local name="$1" expected="$2" actual="$3"
+            if [ "$actual" != "$expected" ]; then
+              echo "${name}: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+          }
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            expected_commits=success
+          else
+            expected_commits=skipped
+          fi
+          require_result "Commit messages" "$expected_commits" "$COMMITS_RESULT"
+          require_result "Backend" success "$BACKEND_RESULT"
+          require_result "Frontend" success "$FRONTEND_RESULT"
+          require_result "Web browser" success "$BROWSER_RESULT"
+          echo "All applicable CI checks passed."
