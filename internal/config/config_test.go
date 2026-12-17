@@ -723,3 +723,42 @@ func TestMySQLDSN(t *testing.T) {
 		t.Error("迁移连接应开启 multiStatements")
 	}
 }
+
+func TestValidateAuthEmailAndOAuthConfig(t *testing.T) {
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Auth.JWTSecret = strings.Repeat("j", MinJWTSecretBytes)
+	cfg.Auth.Email.Enabled = true
+	cfg.Auth.Email.Secret = strings.Repeat("e", 32)
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("默认 SMTP 配置在开发环境应合法: %v", err)
+	}
+	cfg.Auth.Email.Secret = "short"
+	if err := cfg.ValidateAuth(); err == nil || !strings.Contains(err.Error(), "auth.email.secret") {
+		t.Fatalf("邮箱密钥过短应被拒绝: %v", err)
+	}
+	cfg.Auth.Email.Secret = strings.Repeat("e", 32)
+	cfg.Auth.OAuth.GitHub.Enabled = true
+	cfg.Auth.OAuth.GitHub.ClientID = "id"
+	cfg.Auth.OAuth.GitHub.ClientSecret = "secret"
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("合法 OAuth 配置不应报错: %v", err)
+	}
+	cfg.Auth.Email.Enabled = false
+	if err := cfg.ValidateAuth(); err == nil || !strings.Contains(err.Error(), "auth.email") {
+		t.Fatalf("启用 OAuth 时应要求启用邮箱功能: %v", err)
+	}
+}
+
+func TestLoadExampleConfigValidatesAuth(t *testing.T) {
+	t.Setenv("GOPULSE_AUTH_JWT_SECRET", strings.Repeat("j", MinJWTSecretBytes))
+	cfg, err := Load("../../configs/config.example.yaml")
+	if err != nil {
+		t.Fatalf("加载配置示例失败: %v", err)
+	}
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("配置示例认证校验失败: %v", err)
+	}
+}

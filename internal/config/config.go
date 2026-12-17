@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -74,6 +75,7 @@ type Config struct {
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Feed         FeedConfig         `mapstructure:"feed"`
+	Account      AccountConfig      `mapstructure:"account"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -98,15 +100,95 @@ type AuthConfig struct {
 	// MaxBodyBytes 是注册、登录和编辑资料共用的请求体字节上限。
 	MaxBodyBytes int64           `mapstructure:"max_body_bytes"`
 	RateLimit    RateLimitConfig `mapstructure:"rate_limit"`
+	// WebBaseURL 是前端公开地址，用于扫码链接和 OAuth 前端回调。
+	WebBaseURL string `mapstructure:"web_base_url"`
+	// PublicAPIBaseURL 是后端公开地址，用于构造 OAuth 提供方回调地址。
+	PublicAPIBaseURL string      `mapstructure:"public_api_base_url"`
+	Email            EmailConfig `mapstructure:"email"`
+	OAuth            OAuthConfig `mapstructure:"oauth"`
+	QR               QRConfig    `mapstructure:"qr"`
 }
 
 // RateLimitConfig 是注册与登录的限流参数。
 type RateLimitConfig struct {
 	// Window 是各限流维度的计数窗口，从 Key 首次计数时开始。
-	Window             time.Duration `mapstructure:"window"`
-	RegisterIPLimit    int           `mapstructure:"register_ip_limit"`
-	LoginIPLimit       int           `mapstructure:"login_ip_limit"`
-	LoginUsernameLimit int           `mapstructure:"login_username_limit"`
+	Window                time.Duration `mapstructure:"window"`
+	RegisterIPLimit       int           `mapstructure:"register_ip_limit"`
+	LoginIPLimit          int           `mapstructure:"login_ip_limit"`
+	LoginUsernameLimit    int           `mapstructure:"login_username_limit"`
+	CodeRequestIPLimit    int           `mapstructure:"code_request_ip_limit"`
+	CodeRequestEmailLimit int           `mapstructure:"code_request_email_limit"`
+	CodeVerifyIPLimit     int           `mapstructure:"code_verify_ip_limit"`
+	CodeVerifyEmailLimit  int           `mapstructure:"code_verify_email_limit"`
+	OAuthStartIPLimit     int           `mapstructure:"oauth_start_ip_limit"`
+	OAuthCallbackIPLimit  int           `mapstructure:"oauth_callback_ip_limit"`
+	OAuthExchangeIPLimit  int           `mapstructure:"oauth_exchange_ip_limit"`
+	QRCreateIPLimit       int           `mapstructure:"qr_create_ip_limit"`
+	QRPollIPLimit         int           `mapstructure:"qr_poll_ip_limit"`
+	QRConfirmIPLimit      int           `mapstructure:"qr_confirm_ip_limit"`
+}
+
+// EmailConfig 是邮箱验证码与 SMTP 投递配置。
+type EmailConfig struct {
+	Enabled        bool              `mapstructure:"enabled"`
+	Secret         string            `mapstructure:"secret"`
+	CodeTTL        time.Duration     `mapstructure:"code_ttl"`
+	ResendInterval time.Duration     `mapstructure:"resend_interval"`
+	SMTP           SMTPConfig        `mapstructure:"smtp"`
+	Worker         EmailWorkerConfig `mapstructure:"worker"`
+}
+
+// SMTPConfig 是 SMTP 服务连接与 TLS 配置。
+type SMTPConfig struct {
+	Host     string        `mapstructure:"host"`
+	Port     int           `mapstructure:"port"`
+	Username string        `mapstructure:"username"`
+	Password string        `mapstructure:"password"`
+	From     string        `mapstructure:"from"`
+	TLSMode  string        `mapstructure:"tls_mode"`
+	Timeout  time.Duration `mapstructure:"timeout"`
+}
+
+// EmailWorkerConfig 是邮件任务处理器的参数。
+type EmailWorkerConfig struct {
+	Interval        time.Duration `mapstructure:"interval"`
+	BatchSize       int           `mapstructure:"batch_size"`
+	RetryBackoff    time.Duration `mapstructure:"retry_backoff"`
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
+	Retention       time.Duration `mapstructure:"retention"`
+}
+
+// OAuthConfig 是第三方 OAuth 登录配置。
+type OAuthConfig struct {
+	StateTTL    time.Duration  `mapstructure:"state_ttl"`
+	ExchangeTTL time.Duration  `mapstructure:"exchange_ttl"`
+	Timeout     time.Duration  `mapstructure:"timeout"`
+	GitHub      ProviderConfig `mapstructure:"github"`
+	Google      ProviderConfig `mapstructure:"google"`
+}
+
+// ProviderConfig 是单个 OAuth 提供方的配置。
+type ProviderConfig struct {
+	Enabled      bool   `mapstructure:"enabled"`
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
+}
+
+// QRConfig 是扫码登录配置。
+type QRConfig struct {
+	Enabled bool          `mapstructure:"enabled"`
+	TTL     time.Duration `mapstructure:"ttl"`
+}
+
+// AccountConfig 是账号后台任务的配置。
+type AccountConfig struct {
+	Deletion AccountDeletionConfig `mapstructure:"deletion"`
+}
+
+// AccountDeletionConfig 是注销数据清理 worker 的参数。
+type AccountDeletionConfig struct {
+	Interval  time.Duration `mapstructure:"interval"`
+	BatchSize int           `mapstructure:"batch_size"`
 }
 
 // PostConfig 是帖子接口的参数。
@@ -702,8 +784,126 @@ func (c *Config) ValidateAuth() error {
 	validatePositiveInt(add, "auth.rate_limit.register_ip_limit", c.Auth.RateLimit.RegisterIPLimit)
 	validatePositiveInt(add, "auth.rate_limit.login_ip_limit", c.Auth.RateLimit.LoginIPLimit)
 	validatePositiveInt(add, "auth.rate_limit.login_username_limit", c.Auth.RateLimit.LoginUsernameLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_request_ip_limit", c.Auth.RateLimit.CodeRequestIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_request_email_limit", c.Auth.RateLimit.CodeRequestEmailLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_verify_ip_limit", c.Auth.RateLimit.CodeVerifyIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_verify_email_limit", c.Auth.RateLimit.CodeVerifyEmailLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_start_ip_limit", c.Auth.RateLimit.OAuthStartIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_callback_ip_limit", c.Auth.RateLimit.OAuthCallbackIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_exchange_ip_limit", c.Auth.RateLimit.OAuthExchangeIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_create_ip_limit", c.Auth.RateLimit.QRCreateIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_poll_ip_limit", c.Auth.RateLimit.QRPollIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_confirm_ip_limit", c.Auth.RateLimit.QRConfirmIPLimit)
 
+	oauthEnabled := c.Auth.OAuth.GitHub.Enabled || c.Auth.OAuth.Google.Enabled
+	if c.Auth.QR.Enabled || oauthEnabled {
+		validatePublicURL(add, "auth.web_base_url", c.Auth.WebBaseURL, c.IsProduction())
+		validatePublicURL(add, "auth.public_api_base_url", c.Auth.PublicAPIBaseURL, c.IsProduction())
+	}
+	if c.Auth.QR.Enabled && c.Auth.QR.TTL < 30*time.Second {
+		add("auth.qr.ttl 至少为 30s，当前为 %s", c.Auth.QR.TTL)
+	}
+	if oauthEnabled {
+		if !c.Auth.Email.Enabled {
+			add("启用 OAuth 提供方时必须启用 auth.email")
+		}
+		validatePositive(add, "auth.oauth.state_ttl", c.Auth.OAuth.StateTTL)
+		validatePositive(add, "auth.oauth.exchange_ttl", c.Auth.OAuth.ExchangeTTL)
+		validatePositive(add, "auth.oauth.timeout", c.Auth.OAuth.Timeout)
+	}
+	validateProvider := func(name string, p ProviderConfig) {
+		if !p.Enabled {
+			return
+		}
+		if strings.TrimSpace(p.ClientID) == "" {
+			add("auth.oauth.%s.client_id 不能为空", name)
+		}
+		if strings.TrimSpace(p.ClientSecret) == "" {
+			add("auth.oauth.%s.client_secret 不能为空", name)
+		}
+	}
+	validateProvider("github", c.Auth.OAuth.GitHub)
+	validateProvider("google", c.Auth.OAuth.Google)
+
+	if c.Auth.Email.Enabled {
+		if len(c.Auth.Email.Secret) < MinJWTSecretBytes {
+			add("auth.email.secret 至少需要 %d 字节，当前为 %d 字节", MinJWTSecretBytes, len(c.Auth.Email.Secret))
+		}
+		if c.Auth.Email.CodeTTL <= 0 {
+			add("auth.email.code_ttl 必须大于 0，当前为 %s", c.Auth.Email.CodeTTL)
+		}
+		if c.Auth.Email.ResendInterval <= 0 {
+			add("auth.email.resend_interval 必须大于 0，当前为 %s", c.Auth.Email.ResendInterval)
+		}
+		if c.Auth.Email.CodeTTL > 0 && c.Auth.Email.ResendInterval > 0 && c.Auth.Email.CodeTTL <= c.Auth.Email.ResendInterval {
+			add("auth.email.code_ttl 必须大于 auth.email.resend_interval")
+		}
+		if strings.TrimSpace(c.Auth.Email.SMTP.Host) == "" {
+			add("auth.email.smtp.host 不能为空")
+		}
+		if c.Auth.Email.SMTP.Port < 1 || c.Auth.Email.SMTP.Port > 65535 {
+			add("auth.email.smtp.port 必须在 1-65535 之间，当前为 %d", c.Auth.Email.SMTP.Port)
+		}
+		if _, err := mail.ParseAddress(c.Auth.Email.SMTP.From); err != nil {
+			add("auth.email.smtp.from 不是合法邮箱地址: %v", err)
+		}
+		switch c.Auth.Email.SMTP.TLSMode {
+		case "starttls", "tls":
+		case "none":
+			if c.IsProduction() {
+				add("生产环境禁止 auth.email.smtp.tls_mode=none")
+			}
+		default:
+			add("auth.email.smtp.tls_mode 必须是 starttls、tls 或 none，当前为 %q", c.Auth.Email.SMTP.TLSMode)
+		}
+		validatePositive(add, "auth.email.smtp.timeout", c.Auth.Email.SMTP.Timeout)
+		validatePositive(add, "auth.email.worker.interval", c.Auth.Email.Worker.Interval)
+		if c.Auth.Email.Worker.BatchSize < 1 || c.Auth.Email.Worker.BatchSize > 100 {
+			add("auth.email.worker.batch_size 必须在 1-100 之间，当前为 %d", c.Auth.Email.Worker.BatchSize)
+		}
+		validatePositive(add, "auth.email.worker.retry_backoff", c.Auth.Email.Worker.RetryBackoff)
+		validatePositive(add, "auth.email.worker.max_retry_backoff", c.Auth.Email.Worker.MaxRetryBackoff)
+		if c.Auth.Email.Worker.MaxRetryBackoff < c.Auth.Email.Worker.RetryBackoff {
+			add("auth.email.worker.max_retry_backoff 不能小于 auth.email.worker.retry_backoff")
+		}
+		validatePositive(add, "auth.email.worker.retention", c.Auth.Email.Worker.Retention)
+	}
+	validatePositive(add, "account.deletion.interval", c.Account.Deletion.Interval)
+	if c.Account.Deletion.BatchSize < 1 || c.Account.Deletion.BatchSize > 1000 {
+		add("account.deletion.batch_size 必须在 1-1000 之间，当前为 %d", c.Account.Deletion.BatchSize)
+	}
 	return errors.Join(errs...)
+}
+
+// validatePublicURL 校验公开地址必须是带主机名的绝对 HTTP(S) 地址，不含查询串与 fragment。
+func validatePublicURL(add func(string, ...any), name, raw string, production bool) {
+	if strings.TrimSpace(raw) == "" {
+		add("%s 不能为空", name)
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		add("%s 解析失败: %v", name, err)
+		return
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		add("%s 必须是 http 或 https 绝对地址", name)
+		return
+	}
+	if u.Hostname() == "" {
+		add("%s 缺少主机名", name)
+		return
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		add("%s 不能包含查询串或 fragment", name)
+	}
+	if production && u.Scheme != "https" {
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			add("%s 在生产环境必须使用 https", name)
+		}
+	}
 }
 
 func validatePositiveInt(add func(string, ...any), name string, value int) {
@@ -761,6 +961,48 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.rate_limit.register_ip_limit", 5)
 	v.SetDefault("auth.rate_limit.login_ip_limit", 30)
 	v.SetDefault("auth.rate_limit.login_username_limit", 10)
+	v.SetDefault("auth.rate_limit.code_request_ip_limit", 10)
+	v.SetDefault("auth.rate_limit.code_request_email_limit", 3)
+	v.SetDefault("auth.rate_limit.code_verify_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.code_verify_email_limit", 10)
+	v.SetDefault("auth.rate_limit.oauth_start_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.oauth_callback_ip_limit", 60)
+	v.SetDefault("auth.rate_limit.oauth_exchange_ip_limit", 60)
+	v.SetDefault("auth.rate_limit.qr_create_ip_limit", 10)
+	v.SetDefault("auth.rate_limit.qr_poll_ip_limit", 120)
+	v.SetDefault("auth.rate_limit.qr_confirm_ip_limit", 60)
+	v.SetDefault("auth.web_base_url", "http://localhost:3000")
+	v.SetDefault("auth.public_api_base_url", "http://localhost:8080")
+	v.SetDefault("auth.email.enabled", false)
+	v.SetDefault("auth.email.secret", "")
+	v.SetDefault("auth.email.code_ttl", 10*time.Minute)
+	v.SetDefault("auth.email.resend_interval", time.Minute)
+	v.SetDefault("auth.email.smtp.host", "127.0.0.1")
+	v.SetDefault("auth.email.smtp.port", 1025)
+	v.SetDefault("auth.email.smtp.username", "")
+	v.SetDefault("auth.email.smtp.password", "")
+	v.SetDefault("auth.email.smtp.from", "no-reply@gopulse.local")
+	v.SetDefault("auth.email.smtp.tls_mode", "starttls")
+	v.SetDefault("auth.email.smtp.timeout", 5*time.Second)
+	v.SetDefault("auth.email.worker.interval", time.Second)
+	v.SetDefault("auth.email.worker.batch_size", 20)
+	v.SetDefault("auth.email.worker.retry_backoff", 5*time.Second)
+	v.SetDefault("auth.email.worker.max_retry_backoff", 5*time.Minute)
+	v.SetDefault("auth.email.worker.retention", 24*time.Hour)
+	v.SetDefault("auth.oauth.state_ttl", 10*time.Minute)
+	v.SetDefault("auth.oauth.exchange_ttl", time.Minute)
+	v.SetDefault("auth.oauth.timeout", 5*time.Second)
+	v.SetDefault("auth.oauth.github.enabled", false)
+	v.SetDefault("auth.oauth.github.client_id", "")
+	v.SetDefault("auth.oauth.github.client_secret", "")
+	v.SetDefault("auth.oauth.google.enabled", false)
+	v.SetDefault("auth.oauth.google.client_id", "")
+	v.SetDefault("auth.oauth.google.client_secret", "")
+	v.SetDefault("auth.qr.enabled", true)
+	v.SetDefault("auth.qr.ttl", 2*time.Minute)
+
+	v.SetDefault("account.deletion.interval", 5*time.Second)
+	v.SetDefault("account.deletion.batch_size", 50)
 
 	v.SetDefault("post.max_body_bytes", 32768)
 	v.SetDefault("post.page.default_limit", 20)
