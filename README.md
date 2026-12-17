@@ -6,7 +6,8 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 
 | 功能 | 当前支持 |
 |---|---|
-| 账号与资料 | 注册、登录、退出，修改昵称、头像地址和简介 |
+| 账号与资料 | 注册、密码登录、邮箱验证码登录、GitHub / Google OAuth、网页扫码登录、退出，修改昵称、头像地址和简介 |
+| 账号安全 | 绑定/更换已验证邮箱、第三方身份绑定与解绑、通过邮箱找回密码、注销账号 |
 | 帖子 | 发布纯文本帖子，查看详情、最新帖子和指定用户的帖子 |
 | 用户主页 | 查看公开资料、帖子数、关注数和粉丝数，浏览指定用户的帖子 |
 | 关系 | 关注、取关，查询当前用户的关注状态 |
@@ -15,7 +16,7 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 | 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
 | 通知 | 接收点赞、评论和关注通知，查看未读数，标记单条或全部已读 |
 
-Web 前端提供注册登录、发帖、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
+Web 前端提供注册登录、验证码登录、扫码登录、第三方登录、找回密码、账号安全设置、发帖、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
 
 ## 本地运行
 
@@ -71,6 +72,7 @@ make web-dev
 | 模块 | 主要接口（省略 `/api/v1`） |
 |---|---|
 | 账号与资料 | `POST /auth/register`、`POST /auth/login`、`POST /auth/logout`、`GET /users/me`、`PATCH /users/me`、`GET /users/{userId}` |
+| 账号扩展 | `GET /auth/methods`、`POST /auth/login/code`、`POST /auth/login/code/verify`、`POST /auth/password-reset/code`、`POST /auth/password-reset`、`POST /auth/oauth/{provider}/start`、`GET /auth/oauth/{provider}/callback`、`POST /auth/oauth/exchange`、`POST /auth/oauth/{provider}/bind`、`POST /auth/qr`、`POST /auth/qr/{qrId}/scan`、`POST /auth/qr/{qrId}/confirm`、`POST /auth/qr/{qrId}/poll`、`POST /auth/qr/{qrId}/cancel`、`GET /users/me/security`、`POST /users/me/email/code`、`PUT /users/me/email`、`DELETE /users/me/identities/{provider}`、`POST /users/me/deletion/code`、`POST /users/me/deletion` |
 | 帖子 | `POST /posts`、`GET /posts`、`GET /posts/{postId}`、`GET /users/{userId}/posts` |
 | 关系 | `GET /users/{userId}/follow`、`PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow` |
 | 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
@@ -79,7 +81,7 @@ make web-dev
 | 内容流 | `GET /feed`、`GET /hot` |
 | 通知 | `GET /notifications`、`GET /notifications/unread-count`、`POST /notifications/{notificationId}/read`、`POST /notifications/read-all` |
 
-注册、登录、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
+注册、登录、验证码登录申请/校验、找回密码、OAuth 发起/回调/兑换、扫码创建/轮询、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
 
 ### 注册、登录与发帖
 
@@ -190,6 +192,10 @@ cp configs/config.example.yaml configs/config.yaml
 | 常用配置 | 默认值或要求 |
 |---|---|
 | `GOPULSE_AUTH_JWT_SECRET` | 无默认值，至少 32 字节 |
+| `GOPULSE_AUTH_EMAIL_SECRET` | 仅启用邮箱功能时必填，至少 32 字节 |
+| `GOPULSE_AUTH_EMAIL_ENABLED` / `GOPULSE_AUTH_EMAIL_SMTP_*` | 默认关闭；启用后配置 SMTP |
+| `GOPULSE_AUTH_OAUTH_GITHUB_CLIENT_SECRET` / `GOPULSE_AUTH_OAUTH_GOOGLE_CLIENT_SECRET` | 仅在启用对应 OAuth 提供方时必填 |
+| `GOPULSE_AUTH_WEB_BASE_URL` / `GOPULSE_AUTH_PUBLIC_API_BASE_URL` | 扫码与 OAuth 使用的公开前端/API 地址 |
 | `GOPULSE_APP_PORT` | `8080` |
 | `GOPULSE_MYSQL_HOST` / `GOPULSE_MYSQL_PORT` | `127.0.0.1` / `3306` |
 | `GOPULSE_REDIS_ADDR` | `127.0.0.1:6379` |
@@ -203,6 +209,7 @@ cp configs/config.example.yaml configs/config.yaml
 - `make build` 生成 `bin/gopulse-server` 和 `bin/gopulse-migrate`；`make web-build` 生成 `web/dist/`。Go 服务不托管前端静态文件。
 - 生产环境需由静态文件服务托管前端，并将页面路由回退到 `index.html`。`/api`、`/healthz` 和 `/readyz` 应转发至后端；Vite 开发代理不包含在生产构建中。
 - 经反向代理部署时，需在 `app.trusted_proxies` 中配置可信代理 IP 或 CIDR。默认不信任代理转发头，限流使用直接连接的对端 IP。
+- 升级到账号扩展迁移后，旧 JWT 缺少 `ver` Claim 会失效，用户需要重新登录。启用邮箱验证码/找回密码时需配置 `GOPULSE_AUTH_EMAIL_ENABLED=true`、`GOPULSE_AUTH_EMAIL_SECRET` 和 SMTP；启用 OAuth 时同时配置对应提供方客户端凭据，并在提供方登记 `{GOPULSE_AUTH_PUBLIC_API_BASE_URL}/api/v1/auth/oauth/{provider}/callback`。二维码与 OAuth 均使用 `GOPULSE_AUTH_WEB_BASE_URL`、`GOPULSE_AUTH_PUBLIC_API_BASE_URL`，不会从请求 Host 推导。
 - 从只支持关注事件的旧版本升级时，不能与新增点赞、评论事件的版本混合滚动发布。必须先暂停入口流量、停止全部旧实例，再启动新实例；保留队列、绑定、死信和 Outbox 数据。回滚版本也必须支持这些事件的解码、消费、绑定和可靠投递规则。Feed 队列与绑定同样需要保留。
 
 ## 开发与检查
@@ -246,7 +253,7 @@ PR 以及 `main`、`main-refactor`、`develop/**` 分支的推送会运行 [`.gi
 .github/workflows/   CI 工作流
 cmd/server/          后端入口与后台任务生命周期
 cmd/migrate/         数据库迁移命令
-internal/modules/    user、post、follow、interaction、notification、feed、hot
+internal/modules/    user、account、post、follow、interaction、notification、feed、hot
 internal/auth/       JWT、登录态和登录限流
 internal/outbox/     事务内事件写入
 internal/relay/      事件投递

@@ -4,7 +4,7 @@
 
 ## 表总览
 
-共 8 张表：7 张业务表和 1 张事务发件箱表。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+共 10 张表：9 张业务表和 1 张事务发件箱表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
 
 | 表名 | 作用 |
 |---|---|
@@ -16,6 +16,8 @@
 | `comments` | 一级评论 |
 | `notifications` | 通知明细与已读状态 |
 | `outbox_events` | 待投递和已投递的业务事件 |
+| `user_oauth_identities` | 第三方登录身份，不保存提供方令牌 |
+| `email_tasks` | 邮箱验证码投递任务 |
 
 ## 1. users — 用户
 
@@ -305,3 +307,66 @@ LIMIT 500
 - 查询按 `score DESC, posts.id DESC` 取 Top100；同分按帖子 ID 倒序，对应 Redis ZSet member 的 20 位补零字典序倒序。本计划不新增预聚合表、小时桶或物化视图，窗口扫描与计算排序是每 5 分钟一次的低频成本。
 - 读取时按快照候选 ID 批量 `JOIN users` 并过滤 `posts.status = 0` 补全帖子与作者；候选被过滤后继续取后续候选补足 `limit`，读取不修改 MySQL 数据。
 - 读 miss 或不等待锁时直接使用同一候选范围与公式查询 MySQL 当前 Top `limit`，不写数据库；定时 worker 与读取回源仅在 Redis 中重建榜单快照，不改变帖子与互动计数。
+
+
+## 12. 账号扩展（迁移 000002）
+
+`users` 表在账号扩展迁移中增加以下字段；`000001_init` 保持不变。
+
+- `password_hash`：默认改为空字符串。空字符串表示 OAuth 首次建号后尚未设置本地密码，不是合法 bcrypt 哈希；密码登录按凭据错误处理。
+- `auth_version`：`BIGINT UNSIGNED NOT NULL DEFAULT 0`。密码重置、已验证邮箱绑定/变更和注销成功时在同一事务中递增；JWT 的 `ver` Claim 必须与当前值一致，用于使所有旧登录态失效。
+- `email` / `email_verified_at`：只有验证成功后才写入非空邮箱；唯一索引 `uk_email` 允许多个 `NULL`。邮箱规范化后统一小写，只通过当前用户安全接口返回。
+- `status`：扩展为 0 正常、1 禁用、2 已注销。注销为不可恢复软删除，不物理删除行；原用户名改为 `deleted:{id}`。
+- `deleted_at` / `purged_at`：注销时间与后台内容和关系清理完成时间。
+
+```sql
+CREATE TABLE user_oauth_identities (
+  id               BIGINT UNSIGNED NOT NULL,
+  user_id          BIGINT UNSIGNED NOT NULL,
+  provider         VARCHAR(32)     NOT NULL,
+  provider_user_id VARCHAR(191)    CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  created_at       DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_login_at    DATETIME(3)     NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_provider_user (provider, provider_user_id),
+  UNIQUE KEY uk_user_provider (user_id, provider),
+  KEY idx_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+- 每个账号每个提供方最多一条身份；`(provider, provider_user_id)` 唯一索引是并发首次 OAuth 登录的最终约束。不保存 access token、refresh token、ID Token 或提供方邮箱快照。
+- 注销事务会同步删除该账号的全部第三方身份，后台清理不再重复处理。
+
+```sql
+CREATE TABLE email_tasks (
+  id              BIGINT UNSIGNED NOT NULL,
+  scene           VARCHAR(32)     NOT NULL,
+  email           VARCHAR(254)    NOT NULL,
+  user_id         BIGINT UNSIGNED NULL,
+  auth_version    BIGINT UNSIGNED NULL,
+  code_ciphertext VARBINARY(255)  NULL,
+  code_expires_at DATETIME(3)     NULL,
+  status          TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  attempts        INT UNSIGNED    NOT NULL DEFAULT 0,
+  available_at    DATETIME(3)     NOT NULL,
+  locked_until    DATETIME(3)     NULL,
+  created_at      DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  sent_at         DATETIME(3)     NULL,
+  PRIMARY KEY (id),
+  KEY idx_pending (status, available_at),
+  KEY idx_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+- 场景为 `login`、`password_reset`、`email_bind`、`account_delete`；状态 0 待发送、1 处理中、2 已发送、3 失败、4 跳过。
+- worker 通过租约领取任务（`FOR UPDATE SKIP LOCKED` 更新 `locked_until`）。首次处理时，worker 先在 Redis 创建与验证码密文摘要绑定的待签发标记，再将密文、过期时间和账号 ID/版本一并保存到任务，随后激活 Redis 验证码并发送 SMTP。已保存的验证码快照不再覆盖。
+- SMTP 失败按退避重试；重试使用首次保存的账号版本，不恢复已消费或失效的验证码，也不重置失败次数。验证码过期后标记失败。已完成任务按配置保留期清理。
+- 数据库只保存邮箱（投递必要条件）与加密后的验证码，不保存明文验证码。
+
+### 读取可见性与注销清理
+
+- OAuth 绑定和解绑均在事务内锁定账号行，并校验账号状态及预期 `auth_version`。绑定在校验后插入身份；解绑在同一事务内检查剩余登录方式并删除身份。密码重置、邮箱变更和注销对账号行的更新与这些操作互斥。
+- 所有公开读取以 `users.status <> 2` 隐藏已注销账号：帖子/评论作者、关注状态、互动列表、Feed、热榜、通知列表与未读数均按该条件过滤。基线中“禁用作者的历史帖子仍可见”的行为保持不变（只排除已注销）。
+- 通知写入要求触发者与接收者均为正常状态，避免清理后由延迟事件重新生成通知。
+- `account.deletion` worker 在事务内按批软删除该用户帖子/评论、删除关注/点赞/收藏/通知，并同步修正 `comment_count`、`like_count`、`collect_count`，完成后写入 `purged_at`；失败可重试且幂等。
+- Feed/热榜缓存中的旧候选由读取过滤和后续重建自然淘汰，不要求同步清空全部缓存。

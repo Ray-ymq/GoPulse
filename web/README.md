@@ -22,7 +22,12 @@ GOPULSE_BACKEND=http://192.168.1.10:8080 npm run dev
 | 路径 | 功能 |
 |---|---|
 | `/` | 已登录进入关注流；游客进入热榜 |
-| `/login`、`/register` | 登录、注册；注册后仍需登录 |
+| `/login`、`/register` | 密码登录、注册；注册后仍需登录；支持发起的 OAuth 登录/注册 |
+| `/login/code` | 邮箱验证码登录 |
+| `/login/qr` | 扫码登录二维码与状态轮询 |
+| `/forgot-password` | 通过已验证邮箱找回或设置密码 |
+| `/auth/oauth/callback` | OAuth 前端回调与一次性凭证兑换 |
+| `/qr-login` | 已登录设备确认扫码登录（凭证在 URL fragment 中） |
 | `/hot` | 公开热榜 |
 | `/posts/:postId` | 公开帖子详情、评论；登录后可以互动 |
 | `/users/:userId` | 公开用户主页与帖子列表；登录后可以关注或取关 |
@@ -31,6 +36,7 @@ GOPULSE_BACKEND=http://192.168.1.10:8080 npm run dev
 | `/me/collects` | 我收藏的帖子，需要登录 |
 | `/notifications` | 通知与已读操作，需要登录 |
 | `/settings/profile` | 资料编辑与我的帖子，需要登录 |
+| `/settings/security` | 邮箱绑定、第三方身份、密码与注销账号，需要登录 |
 | `/status`、`/about` | 开发状态与技术栈 |
 
 帖子作者、评论作者与关注通知中的用户都可以进入用户主页；关注或取关会刷新公开主页计数与关注流缓存。
@@ -51,6 +57,7 @@ npm run preview
 
 - TanStack Query 管理公开缓存、会话缓存和游标分页。ID 与游标全程保留为字符串。
 - `localStorage` 的 `gopulse.auth.v1` 只保存 Token 与到期时间。接口仅支持 Bearer，前端没有刷新 Token 的能力。
+- OAuth 只接收一次性兑换凭证，扫码轮询凭证只保存在创建页面的内存中；密码重置、邮箱绑定和注销成功后登录态版本失效，需要重新登录。
 - 每次替换或清理 Token 都递增会话版本。请求返回时检查原会话，旧响应不能清理新 Token 或修改新会话缓存。
 - 发帖和评论遇到网络失败、超时或任意 `5xx` 时保留输入，要求用户先核对结果，再明确选择重新提交。不会自动重试。
 - 登录失效时，正文草稿按用户 ID 写入 `sessionStorage` 的 `gopulse.drafts.v1`；成功提交、主动退出或切换用户后清理相应草稿。

@@ -82,3 +82,27 @@ Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用�
 | `hot:post:rank:lock` | String | 计算锁的随机 owner token，定时任务和读取 miss 回源共用 | 10 秒 |
 | `hot:post:rank:tmp:{ownerToken}` | ZSet | 一次构建独占的临时榜单；发布时 RENAME 替换正式榜单，或失败后清理/过期 | 30 分钟 |
 | `hot:post:rank:ready` | String | 值为 `1`，表示当前榜单快照有效（可为空榜单） | 与榜单同一次发布设置 30 分钟；读取不续期 |
+
+
+## 6. 账号扩展 Key（迁移后的验证码、OAuth 与扫码）
+
+| Key | 类型 | 内容 | TTL |
+|---|---|---|---|
+| `email:code:{scene}:{emailDigest}` | Hash | `code_hmac`、`attempts`、`user_id`、`auth_version`、`task_id` | 验证码有效期，默认 10 分钟 |
+| `email:issued:{taskId}` | String | `pending:{snapshotHash}` 表示待签发；`issued` 表示已签发，消费后仍保留 | 待签发时使用验证码有效期；首次签发时对齐验证码过期时间，重试不续期 |
+| `email:cooldown:{scene}:{emailDigest}` | String | 值为 `1`，同场景邮箱重发冷却 | `resend_interval`，默认 60 秒 |
+| `oauth:state:{stateHash}` | String | AES-GCM 加密的 OAuth 状态：提供方、模式、PKCE verifier、nonce、Cookie 摘要、绑定用户/版本 | `state_ttl`，默认 10 分钟；回调单次消费 |
+| `oauth:exchange:{codeHash}` | String | 一次性兑换凭证对应的用户 ID、版本、提供方与浏览器 Cookie 摘要 JSON | `exchange_ttl`，默认 60 秒；校验 Cookie 后兑换即删 |
+| `qr:login:{qrId}` | Hash | `status`、扫描/轮询凭证摘要、扫码用户 ID/版本、发起设备摘要 | `qr.ttl`，默认 2 分钟；确认消费或取消即删 |
+
+- 场景为 `login`、`password_reset`、`email_bind`、`account_delete`；验证码为 6 位随机数字，只存 HMAC 摘要，失败达到 5 次删除，校验成功原子删除。新验证码替换同场景同邮箱旧值并重置失败次数。
+- 同一邮件任务的重试不重新签发验证码，也不重置失败次数、账号版本或过期时间。签发标记与验证码密文摘要绑定；验证码已消费、被替换、失败次数超限或签发标记丢失时，旧任务不能恢复验证码。
+- `emailDigest` 与验证码 HMAC 使用 `auth.email.secret` 经 HKDF 域分离派生的密钥；OAuth 状态加密和状态/Cookie 摘要使用 `auth.jwt_secret` 派生密钥。原文邮箱、原文验证码、PKCE verifier 不以明文出现在 Key 或值中。
+- OAuth state 使用 Lua 原子 GETDEL，回调同时校验 state 与 HttpOnly Cookie。一次性兑换码绑定同一 Cookie，兑换时在 Lua 内校验摘要并删除凭证。Cookie 保留至兑换成功，其有效期覆盖 state 与兑换凭证的有效期。扫码票据只保存 `scan_token`/`poll_token` 的 SHA-256 摘要，二维码 fragment 携带扫描凭证，轮询凭证只返回创建者。
+- 新增固定窗口限流 Key 复用 `auth.rate_limit.window` 的 Lua 计数规则（首次 `PEXPIRE`、不续期、超限读取剩余 TTL 写 `Retry-After`）：
+  - `ratelimit:auth:email-code:{scene}:ip:{ip}` 与 `...:email:{emailDigest}`（默认 10 / 3 次每分钟）
+  - `ratelimit:auth:email-code-verify:{scene}:ip:{ip}` 与 `...:email:{emailDigest}`（默认 30 / 10 次每分钟）
+  - `ratelimit:auth:oauth:start:ip:{ip}`、`oauth:callback:ip:{ip}`、`oauth:exchange:ip:{ip}`（默认 30 / 60 / 60）
+  - `ratelimit:auth:qr:create:ip:{ip}`、`qr:poll:ip:{ip}`、`qr:confirm:ip:{ip}`（默认 10 / 120 / 60）
+- `session:{userId}:{jti}` 结构不变；密码重置、邮箱绑定/变更与注销通过 `users.auth_version` 与 JWT `ver` 使旧 session 失效，不依赖删除所有 session Key。旧 Key 可保留到自然过期但无法通过鉴权。
+- Redis 丢失验证码、OAuth/扫码票据只会让对应请求失效并需要重新发起；任务与账号注销事实保存在 MySQL 中，不能由 Redis 恢复或否定。
