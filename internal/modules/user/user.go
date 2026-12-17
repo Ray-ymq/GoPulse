@@ -29,6 +29,14 @@ type User struct {
 	UpdatedAt time.Time
 }
 
+// PublicProfile 是公开用户主页展示的资料与统计。
+type PublicProfile struct {
+	User
+	PostCount      int64
+	FollowingCount int64
+	FollowerCount  int64
+}
+
 // ProfilePatch 是编辑资料的增量字段，nil 表示保持原值。
 type ProfilePatch struct {
 	Nickname  *string

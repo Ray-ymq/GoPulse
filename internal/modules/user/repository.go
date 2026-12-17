@@ -68,6 +68,31 @@ func (r *Repository) FindByID(ctx context.Context, userID int64) (*User, error) 
 	return &u, nil
 }
 
+// publicProfileQuery 查询公开主页所需的账号资料与统计。
+// 帖子只统计未删除的行；关注与粉丝按关系表当前行计数。
+const publicProfileQuery = `
+	SELECT u.id, u.username, u.nickname, u.avatar_url, u.bio, u.status, u.created_at, u.updated_at,
+		(SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.status = 0),
+		(SELECT COUNT(*) FROM follows f WHERE f.follower_id = u.id),
+		(SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id)
+	FROM users u WHERE u.id = ?`
+
+// FindPublicByID 查询公开主页的资料与统计。账号不存在时返回 ErrNotFound。
+func (r *Repository) FindPublicByID(ctx context.Context, userID int64) (*PublicProfile, error) {
+	var p PublicProfile
+	err := r.db.QueryRowContext(ctx, publicProfileQuery, userID).Scan(
+		&p.ID, &p.Username, &p.Nickname, &p.AvatarURL, &p.Bio, &p.Status, &p.CreatedAt, &p.UpdatedAt,
+		&p.PostCount, &p.FollowingCount, &p.FollowerCount,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取公开用户资料: %w", err)
+	}
+	return &p, nil
+}
+
 // AccountStatus 只查询账号状态，供鉴权中间件使用。
 func (r *Repository) AccountStatus(ctx context.Context, userID int64) (Status, error) {
 	var status Status

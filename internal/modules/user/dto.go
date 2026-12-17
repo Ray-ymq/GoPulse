@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -154,6 +155,24 @@ func validateBio(raw string) (string, error) {
 	return raw, nil
 }
 
+// parseUserID 解析路径中的用户 ID：只接受正十进制整数，
+// 不接受符号、空白与前导零，避免把无效 ID 当成合法用户。
+func parseUserID(raw string) (int64, error) {
+	if raw == "" || raw[0] < '1' || raw[0] > '9' {
+		return 0, invalid("userId 必须是正整数")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, invalid("userId 必须是正整数")
+		}
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, invalid("userId 必须是正整数")
+	}
+	return id, nil
+}
+
 // profileFields 是编辑资料允许出现的字段，其余字段一律拒绝。
 var profileFields = map[string]struct{}{
 	"nickname":   {},
@@ -226,6 +245,24 @@ func newProfile(u *User) profile {
 		Bio:       u.Bio,
 		CreatedAt: formatTime(u.CreatedAt),
 		UpdatedAt: formatTime(u.UpdatedAt),
+	}
+}
+
+// publicProfile 是公开用户主页的响应结构，在资料之外返回帖子、关注与粉丝计数。
+type publicProfile struct {
+	profile
+	PostCount      int64 `json:"post_count"`
+	FollowingCount int64 `json:"following_count"`
+	FollowerCount  int64 `json:"follower_count"`
+}
+
+// newPublicProfile 将公开主页资料转换为响应结构。
+func newPublicProfile(p *PublicProfile) publicProfile {
+	return publicProfile{
+		profile:        newProfile(&p.User),
+		PostCount:      p.PostCount,
+		FollowingCount: p.FollowingCount,
+		FollowerCount:  p.FollowerCount,
 	}
 }
 

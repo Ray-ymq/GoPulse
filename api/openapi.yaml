@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.7.0
+  version: 0.8.0
   description: |
-    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、帖子、关注、互动、热榜、通知与 Feed 接口，
-    业务接口按“用户、帖子、关注、互动、热榜、通知、Feed”的顺序逐步补充。
+    GoPulse 社交社区平台接口定义。当前包含基础检查、账号、公开用户主页、帖子、关注、
+    互动、热榜、通知与 Feed 接口。
   contact:
     name: GoPulse
 servers:
@@ -18,7 +18,7 @@ tags:
   - name: auth
     description: 注册、登录与登出
   - name: user
-    description: 当前用户资料
+    description: 当前用户资料与公开用户主页
   - name: post
     description: 发帖、帖子详情与列表
   - name: follow
@@ -251,6 +251,38 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}:
+    get:
+      tags: [user]
+      summary: 公开用户主页
+      description: |
+        返回指定用户的公开资料，以及帖子、关注与粉丝计数。
+
+        - 允许匿名访问；只返回正常状态的账号，不存在与已禁用统一返回 `404`。
+        - `post_count` 只统计未删除的帖子；`following_count` 与 `follower_count` 按当前关注关系计数。
+        - 响应不包含账号状态与密码哈希。
+      operationId: getPublicUser
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 公开用户资料
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUserProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/posts:
@@ -1463,6 +1495,32 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/UserProfile'
+    PublicUserProfile:
+      allOf:
+        - $ref: '#/components/schemas/UserProfile'
+        - type: object
+          required: [post_count, following_count, follower_count]
+          properties:
+            post_count:
+              type: integer
+              minimum: 0
+              description: 未删除帖子数
+            following_count:
+              type: integer
+              minimum: 0
+              description: 当前关注的用户数
+            follower_count:
+              type: integer
+              minimum: 0
+              description: 当前粉丝数
+    PublicUserProfileResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PublicUserProfile'
     RegisterRequest:
       type: object
       required: [username, password]

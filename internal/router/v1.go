@@ -106,6 +106,7 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	posts.GET("/:postId/interaction", auth, interactionHandler.State)
 
 	// 静态段 /me 与参数段 /:userId/posts 同级并存，Gin 优先匹配静态段。
+	users.GET("/:userId", handler.Profile)
 	users.GET("/:userId/posts", postHandler.ListByAuthor)
 	users.PUT("/:userId/follow", auth, followHandler.Follow)
 	users.DELETE("/:userId/follow", auth, followHandler.Unfollow)

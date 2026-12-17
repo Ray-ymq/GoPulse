@@ -110,6 +110,9 @@ func TestReadRoutesValidatePathBeforeStore(t *testing.T) {
 		"/api/v1/posts/01/comments",
 		"/api/v1/users/abc/posts",
 		"/api/v1/users/0/posts",
+		"/api/v1/users/abc",
+		"/api/v1/users/0",
+		"/api/v1/users/01",
 	}
 	for _, path := range paths {
 		recorder := doBody(engine, http.MethodGet, path, "")
