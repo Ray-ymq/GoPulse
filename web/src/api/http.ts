@@ -5,9 +5,16 @@ export class ApiError extends Error {
   status: number
   requestId?: string
   retryAfter: number
-  constructor(status: number, requestId?: string, retryAfter = 0) {
+  constructor(
+    status: number,
+    requestId?: string,
+    retryAfter = 0,
+    serverMessage?: string,
+  ) {
     super(
-      status === 401
+      typeof serverMessage === 'string' && serverMessage.trim()
+        ? serverMessage
+        : status === 401
         ? '登录已失效，请重新登录。'
         : status === 403
           ? '账号不可用或没有操作权限，请退出后重试。'
@@ -75,6 +82,7 @@ export async function request<T>(
       error.response?.headers['x-request-id'] ??
         error.response?.data?.request_id,
       Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 0,
+      error.response?.data?.message,
     )
   }
 }

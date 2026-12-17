@@ -56,3 +56,40 @@ export interface Notification {
   is_read: boolean
   created_at: string
 }
+
+export interface OAuthProviderOption {
+  id: string
+  name: string
+}
+export interface LoginMethods {
+  password: boolean
+  email_code: boolean
+  qr: boolean
+  oauth_providers: OAuthProviderOption[]
+}
+export interface LinkedIdentity {
+  provider: string
+  linked_at: string
+}
+export interface SecurityInfo {
+  email: string | null
+  email_verified_at: string | null
+  has_password: boolean
+  identities: LinkedIdentity[]
+}
+export interface QRCreate {
+  qr_id: string
+  poll_token: string
+  qr_url: string
+  expires_in: number
+}
+export interface QRScanResult {
+  status: string
+  expires_in: number
+  requester: { ip: string; user_agent: string }
+}
+export interface QRPollResult {
+  status: string
+  expires_in: number
+  login?: Login & { token_type?: string }
+}

@@ -21,6 +21,12 @@ const UserPage = lazy(() => import('./pages/UserPage'))
 const LikesPage = lazy(() => import('./pages/LikesPage'))
 const CollectsPage = lazy(() => import('./pages/CollectsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const CodeLoginPage = lazy(() => import('./pages/CodeLoginPage'))
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
+const LoginQrPage = lazy(() => import('./pages/LoginQrPage'))
+const OAuthCallbackPage = lazy(() => import('./pages/OAuthCallbackPage'))
+const QrConfirmPage = lazy(() => import('./pages/QrConfirmPage'))
+const SecurityPage = lazy(() => import('./pages/SecurityPage'))
 const HomePage = lazy(() =>
   import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
 )
@@ -38,6 +44,12 @@ function Root() {
     const titles: Record<string, string> = {
       '/login': '登录',
       '/register': '注册',
+      '/login/code': '验证码登录',
+      '/login/qr': '扫码登录',
+      '/forgot-password': '找回密码',
+      '/auth/oauth/callback': '第三方登录',
+      '/qr-login': '确认扫码登录',
+      '/settings/security': '账号安全',
       '/feed': '关注',
       '/hot': '热榜',
       '/notifications': '通知',
@@ -96,6 +108,11 @@ export const router = createBrowserRouter([
     children: [
       { path: 'login', element: <AuthPage /> },
       { path: 'register', element: <AuthPage /> },
+      { path: 'login/code', element: <CodeLoginPage /> },
+      { path: 'login/qr', element: <LoginQrPage /> },
+      { path: 'forgot-password', element: <ForgotPasswordPage /> },
+      { path: 'auth/oauth/callback', element: <OAuthCallbackPage /> },
+      { path: 'qr-login', element: <QrConfirmPage /> },
       {
         element: <CommunityLayout />,
         errorElement: <RouteError />,
@@ -111,6 +128,7 @@ export const router = createBrowserRouter([
               { path: 'me/likes', element: <LikesPage /> },
               { path: 'me/collects', element: <CollectsPage /> },
               { path: 'settings/profile', element: <ProfilePage /> },
+              { path: 'settings/security', element: <SecurityPage /> },
               { path: 'notifications', element: <NotificationsPage /> },
             ],
           },

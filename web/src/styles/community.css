@@ -1933,3 +1933,58 @@ body:has(.ui-root[data-device="mobile"][data-screen="detail"]) .app-toast { bott
   .ui-root .dev-main .page-wrap { padding: 24px 18px 38px; }
   .ui-root .dev-footer-inner { padding: 16px; }
 }
+
+/* 账号扩展页面：独立认证页和安全设置使用现有语义变量。 */
+.ui-root .auth-simple {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--bg);
+}
+.ui-root .auth-simple .auth-panel {
+  width: min(460px, 100%);
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.ui-root .auth-alt {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+.ui-root .auth-alt-links { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; }
+.ui-root .auth-alt-links a { color: var(--primary); text-decoration: none; }
+.ui-root .auth-alt-links a:hover { text-decoration: underline; }
+.ui-root .auth-alt-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 42px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ui-root .auth-alt-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.ui-root .auth-alt-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.ui-root .security-grid { display: grid; gap: 20px; }
+.ui-root .security-card { padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.ui-root .security-card h2 { margin-bottom: 8px; font-family: var(--font-serif); font-size: 18px; }
+.ui-root .security-card p { color: var(--ink-muted); font-size: 13px; line-height: 1.7; }
+.ui-root .security-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.ui-root .security-card .field { margin-top: 12px; }
+.ui-root .qr-box { display: grid; place-items: center; gap: 12px; margin-top: 18px; }
+.ui-root .qr-box img { width: 220px; height: 220px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.ui-root .qr-meta { color: var(--ink-muted); font-size: 12px; text-align: center; line-height: 1.7; }
+.ui-root .qr-requester { padding: 12px; border-radius: 10px; background: var(--surface-sunken); font-size: 12px; color: var(--ink-2); }
+.ui-root .auth-simple .auth-brand { display: inline-flex; align-items: center; gap: 10px; margin-bottom: 18px; color: var(--ink); text-decoration: none; }
+.ui-root .auth-simple .auth-brand .brand-mark { width: 30px; height: 30px; }

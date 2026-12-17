@@ -44,6 +44,16 @@ const server = setupServer(
   mockHttp.get('http://localhost/api/v1/users/me', () =>
     HttpResponse.json({ data: user }),
   ),
+  mockHttp.get('http://localhost/api/v1/auth/methods', () =>
+    HttpResponse.json({
+      data: {
+        password: true,
+        email_code: false,
+        qr: false,
+        oauth_providers: [],
+      },
+    }),
+  ),
 )
 beforeAll(() => {
   http.defaults.baseURL = 'http://localhost/api/v1'

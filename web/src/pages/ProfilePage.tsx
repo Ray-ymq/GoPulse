@@ -144,6 +144,7 @@ function Profile({ user }: { user: User }) {
             <Link to={`/users/${user.id}`}>我的主页 →</Link>
             <Link to="/me/likes">我赞过 →</Link>
             <Link to="/me/collects">我收藏 →</Link>
+            <Link to="/settings/security">账号安全 →</Link>
           </nav>
         </section>
         <section className="form-card" aria-labelledby="profileFormTitle">

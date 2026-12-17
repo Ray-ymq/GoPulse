@@ -7,7 +7,7 @@ import {
   useSearchParams,
 } from 'react-router-dom'
 import { ApiError, request, StaleSessionError } from '../api/http'
-import type { Login } from '../api/types'
+import type { Login, LoginMethods } from '../api/types'
 import { acceptLogin, useAuth } from '../auth/AuthProvider'
 import { session } from '../auth/session'
 import { Failure, Skeleton } from '../components/ui/UI'
@@ -40,12 +40,43 @@ function AuthForm() {
     [error, setError] = useState<unknown>(),
     [busy, setBusy] = useState(false),
     [until, setUntil] = useState(0),
-    [now, setNow] = useState(() => Date.now())
+    [now, setNow] = useState(() => Date.now()),
+    [methods, setMethods] = useState<LoginMethods>()
   useEffect(() => {
     if (until <= Date.now()) return
     const timer = setInterval(() => setNow(Date.now()), 250)
     return () => clearInterval(timer)
   }, [until])
+  useEffect(() => {
+    const controller = new AbortController()
+    request<LoginMethods>('/auth/methods', { guard: true, signal: controller.signal })
+      .then((data) => setMethods(data))
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [])
+  async function startOAuth(provider: string) {
+    if (busy) return
+    const captured = session.get()
+    setBusy(true)
+    setError(undefined)
+    try {
+      try {
+        sessionStorage.setItem('gopulse.oauth.next', next)
+      } catch {
+        /* next 仅用于回跳，可缺失。 */
+      }
+      const data = await request<{ authorize_url: string }>(
+        `/auth/oauth/${provider}/start`,
+        { method: 'POST', guard: true },
+      )
+      if (session.owns(captured)) window.location.assign(data.authorize_url)
+    } catch (failure) {
+      if (session.owns(captured) && !(failure instanceof StaleSessionError))
+        setError(failure)
+    } finally {
+      if (session.owns(captured)) setBusy(false)
+    }
+  }
   if (auth.checking)
     return (
       <div className="ui-root device-frame">
@@ -217,6 +248,9 @@ function AuthForm() {
               {location.state?.registered && (
                 <p role="status">注册成功，请登录。</p>
               )}
+              {location.state?.message && (
+                <p role="status">{location.state.message}</p>
+              )}
               <div className="field">
                 <label className="field-label" htmlFor="username">
                   用户名
@@ -334,6 +368,45 @@ function AuthForm() {
                 <p className="auth-hint">注册完成后需要使用新账号登录一次。</p>
               )}
             </form>
+            {!register && (
+              <div className="auth-alt">
+                <div className="auth-alt-links">
+                  {methods?.email_code && (
+                    <Link to={`/login/code?next=${encodeURIComponent(next)}`}>
+                      验证码登录
+                    </Link>
+                  )}
+                  {methods?.qr && (
+                    <Link to={`/login/qr?next=${encodeURIComponent(next)}`}>
+                      扫码登录
+                    </Link>
+                  )}
+                  <Link to="/forgot-password">忘记密码</Link>
+                </div>
+              </div>
+            )}
+            {!!methods?.oauth_providers?.length && (
+              <div className="auth-alt" aria-label="第三方登录">
+                {methods.oauth_providers.map((provider) => (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    className="auth-alt-btn"
+                    disabled={busy}
+                    onClick={() => void startOAuth(provider.id)}
+                  >
+                    使用 {provider.name} 继续
+                  </button>
+                ))}
+              </div>
+            )}
+            {register && (
+              <div className="auth-alt-links" style={{ marginTop: 18 }}>
+                <Link to={`/login?next=${encodeURIComponent(next)}`}>
+                  已有账号，去登录
+                </Link>
+              </div>
+            )}
             <div className="auth-skip">
               <span>只想先看看？</span>
               <Link className="link-btn" to="/hot">
