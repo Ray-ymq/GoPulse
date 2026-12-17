@@ -14,6 +14,12 @@ const author = {
   avatar_url: '',
   bio: '记录日常，也记录新的想法。',
 }
+const other = {
+  ...author,
+  id: '2131807509009141798',
+  username: 'bob',
+  nickname: '小北',
+}
 const post = {
   id: '2131807509009141761',
   author,
@@ -49,9 +55,21 @@ for (const width of [375, 768, 1440]) {
             ? { items: [post] }
             : path.endsWith('/comments') || path.endsWith('/notifications')
               ? { items: [], next_cursor: null }
-              : path.endsWith('/feed') || path.endsWith('/posts')
+              : path.endsWith('/feed') ||
+                  path.endsWith('/posts') ||
+                  path.endsWith('/likes') ||
+                  path.endsWith('/collects')
                 ? { items: [post], next_cursor: null }
-                : post
+                : path.endsWith('/follow')
+                  ? { following: false }
+                  : path.match(/\/users\/[^/]+$/)
+                    ? {
+                        ...(path.endsWith(`/${other.id}`) ? other : author),
+                        post_count: 1,
+                        following_count: 1,
+                        follower_count: 2,
+                      }
+                    : post
     await route.fulfill({ json: { code: 0, message: 'ok', data } })
   })
   for (const path of [
@@ -60,6 +78,10 @@ for (const width of [375, 768, 1440]) {
     `/posts/${post.id}`,
     '/notifications',
     '/settings/profile',
+    `/users/${author.id}`,
+    `/users/${other.id}`,
+    '/me/likes',
+    '/me/collects',
   ]) {
     await page.goto(baseURL + path)
     await page.locator('main h1').waitFor()
