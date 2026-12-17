@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     GoPulse 社交社区平台接口定义。当前包含基础检查、账号、公开用户主页、帖子、关注与关注状态、
     互动、热榜、通知与 Feed 接口。
@@ -1103,7 +1103,522 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/auth/methods:
+    get:
+      tags: [auth]
+      summary: 查询启用的登录方式
+      operationId: getAuthMethods
+      security: []
+      responses:
+        '200':
+          description: 当前启用的登录方式
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthMethodsResponse'
+  /api/v1/auth/login/code:
+    post:
+      tags: [auth]
+      summary: 申请邮箱登录验证码
+      description: 对存在、不存在、未验证或禁用邮箱返回相同的成功响应；超限返回 429 和 Retry-After。
+      operationId: requestLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '200':
+          description: 已接受请求
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/login/code/verify:
+    post:
+      tags: [auth]
+      summary: 使用邮箱验证码登录
+      operationId: verifyLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailCodeRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/LoginSuccess'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/password-reset/code:
+    post:
+      tags: [auth]
+      summary: 申请找回密码验证码
+      operationId: requestPasswordResetCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '200':
+          description: 已接受请求
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/password-reset:
+    post:
+      tags: [auth]
+      summary: 使用验证码重置密码
+      description: 成功后所有既有 JWT 因登录态版本变化失效，不自动登录。
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '200':
+          description: 密码已重置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/oauth/{provider}/start:
+    post:
+      tags: [auth]
+      summary: 发起 OAuth 登录
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      operationId: startOAuth
+      security: []
+      responses:
+        '200':
+          description: 提供方授权地址，同时设置 HttpOnly 绑定 Cookie
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizeURLResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/auth/oauth/{provider}/bind:
+    post:
+      tags: [auth]
+      summary: 为当前账号发起 OAuth 绑定
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      operationId: bindOAuth
+      responses:
+        '200':
+          description: 提供方授权地址
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizeURLResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/auth/oauth/{provider}/callback:
+    get:
+      tags: [auth]
+      summary: 接收 OAuth 提供方回调
+      description: 校验 state 与绑定 Cookie 后重定向到固定前端回调地址，不在 URL 中返回 JWT。
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+      operationId: oauthCallback
+      security: []
+      responses:
+        '302':
+          description: 重定向到前端；查询参数包含一次性 code、bind 结果或非敏感 error 枚举
+          headers:
+            Location:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Referrer-Policy:
+              schema:
+                type: string
+  /api/v1/auth/oauth/exchange:
+    post:
+      tags: [auth]
+      summary: 兑换 OAuth 一次性登录凭证
+      description: 必须携带发起流程时设置的 HttpOnly 浏览器绑定 Cookie。兑换成功后清除该 Cookie。
+      operationId: exchangeOAuth
+      security: []
+      parameters:
+        - name: gopulse_oauth
+          in: cookie
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/LoginSuccess'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/qr:
+    post:
+      tags: [auth]
+      summary: 创建扫码登录票据
+      operationId: createQRLogin
+      security: []
+      responses:
+        '200':
+          description: 二维码票据与轮询凭证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QRCreateResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/auth/qr/{qrId}/scan:
+    post:
+      tags: [auth]
+      summary: 扫码设备登记扫码
+      parameters:
+        - $ref: '#/components/parameters/QRId'
+      operationId: scanQRLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scan_token]
+              additionalProperties: false
+              properties:
+                scan_token:
+                  type: string
+      responses:
+        '200':
+          description: 已登记
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QRScanResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/auth/qr/{qrId}/confirm:
+    post:
+      tags: [auth]
+      summary: 扫码设备确认或拒绝登录
+      parameters:
+        - $ref: '#/components/parameters/QRId'
+      operationId: confirmQRLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scan_token, action]
+              additionalProperties: false
+              properties:
+                scan_token:
+                  type: string
+                action:
+                  type: string
+                  enum: [confirm, deny]
+      responses:
+        '200':
+          description: 已确认或拒绝
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/auth/qr/{qrId}/poll:
+    post:
+      tags: [auth]
+      summary: 轮询扫码状态，确认后获取登录态
+      parameters:
+        - $ref: '#/components/parameters/QRId'
+      operationId: pollQRLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [poll_token]
+              additionalProperties: false
+              properties:
+                poll_token:
+                  type: string
+      responses:
+        '200':
+          description: 当前状态；确认并消费成功时包含 login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QRPollResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/auth/qr/{qrId}/cancel:
+    post:
+      tags: [auth]
+      summary: 取消扫码票据
+      parameters:
+        - $ref: '#/components/parameters/QRId'
+      operationId: cancelQRLogin
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [poll_token]
+              additionalProperties: false
+              properties:
+                poll_token:
+                  type: string
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/users/me/security:
+    get:
+      tags: [user]
+      summary: 当前账号安全概览
+      operationId: getAccountSecurity
+      responses:
+        '200':
+          description: 邮箱、密码状态和第三方身份
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/users/me/email/code:
+    post:
+      tags: [user]
+      summary: 申请绑定目标邮箱验证码
+      operationId: requestBindEmailCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '200':
+          description: 已接受请求
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/users/me/email:
+    put:
+      tags: [user]
+      summary: 校验验证码并绑定邮箱
+      operationId: bindEmail
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailCodeRequest'
+      responses:
+        '200':
+          description: 邮箱已绑定；现有登录态失效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/users/me/identities/{provider}:
+    delete:
+      tags: [user]
+      summary: 解绑第三方身份
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      operationId: unbindOAuthIdentity
+      responses:
+        '200':
+          description: 已解绑
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/users/me/deletion/code:
+    post:
+      tags: [user]
+      summary: 申请注销账号验证码
+      operationId: requestDeleteAccountCode
+      responses:
+        '200':
+          description: 已接受请求（仅无本地密码且已验证邮箱的账号）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/users/me/deletion:
+    post:
+      tags: [user]
+      summary: 二次验证后注销账号
+      description: 有本地密码时提交 password；无本地密码时提交发送到已验证邮箱的 code。注销不可恢复。
+      operationId: deleteAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteAccountRequest'
+      responses:
+        '200':
+          description: 已注销；所有登录态失效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
 components:
+  parameters:
+    OAuthProvider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [github, google]
+    QRId:
+      name: qrId
+      in: path
+      required: true
+      schema:
+        type: string
   securitySchemes:
     bearerAuth:
       type: http
@@ -1400,6 +1915,39 @@ components:
                 code: 50301
                 message: 依赖服务不可用
                 request_id: fe11ed336ebf93faf3d56a31e9e6474d
+    LoginSuccess:
+      description: 登录成功
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+        Cache-Control:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LoginResponse'
+    TooLarge:
+      description: 请求体超过配置上限（`41301`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+    TooManyRequests:
+      description: 触发限流或验证码冷却（`42901`），携带 Retry-After
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
+    Unavailable:
+      description: 依赖服务不可用（`50301`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Envelope'
   schemas:
     Envelope:
       type: object
@@ -2053,3 +2601,173 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/HotList'
+    AuthMethodsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [password, email_code, qr, oauth_providers]
+              properties:
+                password:
+                  type: boolean
+                email_code:
+                  type: boolean
+                qr:
+                  type: boolean
+                oauth_providers:
+                  type: array
+                  items:
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+    EmailRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          maxLength: 254
+    EmailCodeRequest:
+      type: object
+      required: [email, code]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          maxLength: 254
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+    PasswordResetRequest:
+      type: object
+      required: [email, code, new_password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          maxLength: 254
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+        new_password:
+          type: string
+          maxLength: 72
+          minLength: 8
+    AuthorizeURLResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [authorize_url]
+              properties:
+                authorize_url:
+                  type: string
+                  format: uri
+    QRCreateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [qr_id, poll_token, qr_url, expires_in]
+              properties:
+                qr_id:
+                  type: string
+                poll_token:
+                  type: string
+                qr_url:
+                  type: string
+                expires_in:
+                  type: integer
+                  minimum: 0
+    QRScanResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [status, expires_in, requester]
+              properties:
+                status:
+                  type: string
+                expires_in:
+                  type: integer
+                  minimum: 0
+                requester:
+                  type: object
+                  properties:
+                    ip:
+                      type: string
+                    user_agent:
+                      type: string
+    QRPollResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [status, expires_in]
+              properties:
+                status:
+                  type: string
+                  enum: [pending, scanned, confirmed, denied]
+                expires_in:
+                  type: integer
+                  minimum: 0
+                login:
+                  $ref: '#/components/schemas/LoginData'
+    SecurityResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [email, email_verified_at, has_password, identities]
+              properties:
+                email:
+                  type: string
+                  nullable: true
+                email_verified_at:
+                  type: string
+                  nullable: true
+                has_password:
+                  type: boolean
+                identities:
+                  type: array
+                  items:
+                    type: object
+                    required: [provider, linked_at]
+                    properties:
+                      provider:
+                        type: string
+                      linked_at:
+                        type: string
+                        format: date-time
+    DeleteAccountRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        password:
+          type: string
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'

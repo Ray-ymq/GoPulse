@@ -24,6 +24,7 @@ import (
 	"gopulse/internal/infra/rabbitmq"
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
+	"gopulse/internal/modules/account"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/hot"
 	"gopulse/internal/modules/notification"
@@ -107,6 +108,33 @@ func run() error {
 	signer := auth.NewSigner(cfg.Auth)
 	sessions := auth.NewSessionStore(cache)
 	limiter := auth.NewRateLimiter(cache, cfg.Auth.RateLimit.Window)
+	accountRepo := account.NewRepository(db)
+	accountService, err := account.NewService(account.Options{
+		Repo:     accountRepo,
+		IDs:      node,
+		Signer:   signer,
+		Sessions: sessions,
+		Limiter:  limiter,
+		Config:   cfg,
+		Redis:    cache,
+	})
+	if err != nil {
+		return fmt.Errorf("创建账号扩展服务: %w", err)
+	}
+	var emailWorker *account.EmailWorker
+	if cfg.Auth.Email.Enabled {
+		codes, err := account.NewCodeManager(cache, []byte(cfg.Auth.Email.Secret),
+			cfg.Auth.Email.CodeTTL, cfg.Auth.Email.ResendInterval, 5)
+		if err != nil {
+			return fmt.Errorf("创建验证码组件: %w", err)
+		}
+		emailWorker, err = account.NewEmailWorker(accountRepo, account.NewSMTPMailer(cfg.Auth.Email.SMTP),
+			codes, cfg.Auth.Email, log)
+		if err != nil {
+			return fmt.Errorf("创建邮件任务 worker: %w", err)
+		}
+	}
+	deletionWorker := account.NewDeletionWorker(db, cfg.Account.Deletion, log)
 
 	checker := health.NewChecker(cfg.Health.Timeout,
 		mysql.NewProber(db),
@@ -187,6 +215,7 @@ func run() error {
 		Signer:   signer,
 		Sessions: sessions,
 		Limiter:  limiter,
+		Account:  accountService,
 	})
 	if err != nil {
 		return err
@@ -208,12 +237,17 @@ func run() error {
 	log.Info("HTTP 服务已启动", zap.String("addr", listener.Addr().String()))
 
 	// 拓扑声明成功后才启动 worker：relay 与消费者共用 worker ctx，退出时统一取消。
-	background.start(ctx,
+	tasks := []namedWorker{
 		namedWorker{name: "outbox-relay", run: relayWorker.Run},
 		namedWorker{name: "notification-consumer", run: consumer.Run},
 		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
 		namedWorker{name: "hot-materializer", run: hotWorker.Run},
-	)
+		namedWorker{name: "account-deletion", run: deletionWorker.Run},
+	}
+	if emailWorker != nil {
+		tasks = append(tasks, namedWorker{name: "email-worker", run: emailWorker.Run})
+	}
+	background.start(ctx, tasks...)
 
 	serveErr := make(chan error, 1)
 	go func() {

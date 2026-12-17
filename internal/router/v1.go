@@ -5,6 +5,7 @@ import (
 
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
+	"gopulse/internal/modules/account"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/follow"
 	"gopulse/internal/modules/hot"
@@ -49,6 +50,10 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 
 	users := v1.Group("/users")
 	users.GET("/me", middleware.Authenticate(deps.Signer, deps.Sessions, repo), handler.Me)
+
+	if deps.Account != nil {
+		registerAccountExtensions(v1, deps, repo)
+	}
 	// 编辑资料先完成请求体大小检查，再进入 JWT、session 与账号状态校验。
 	users.PATCH("/me",
 		middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
@@ -166,4 +171,123 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		Logger:         deps.Logger,
 	}))
 	v1.GET("/feed", auth, feedHandler.List)
+}
+
+// registerAccountExtensions 注册账号扩展路由，复用基线账号仓储与鉴权依赖。
+func registerAccountExtensions(v1 *gin.RouterGroup, deps Deps, repo *user.Repository) {
+	cfg := deps.Config
+	svc := deps.Account
+	handler := account.NewHandler(svc)
+	authRequired := middleware.Authenticate(deps.Signer, deps.Sessions, repo)
+
+	authGroup := v1.Group("/auth")
+	authGroup.GET("/methods", handler.Methods)
+
+	ipKey := func(key func(string, string) string, scene string) func(string) string {
+		return func(ip string) string { return key(scene, ip) }
+	}
+	if cfg.Auth.Email.Enabled {
+		authGroup.POST("/login/code",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeIPKey, account.SceneLogin), cfg.Auth.RateLimit.CodeRequestIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.RequestLoginCode,
+		)
+		authGroup.POST("/login/code/verify",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeVerifyIPKey, account.SceneLogin), cfg.Auth.RateLimit.CodeVerifyIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.VerifyLoginCode,
+		)
+		authGroup.POST("/password-reset/code",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeIPKey, account.ScenePasswordReset), cfg.Auth.RateLimit.CodeRequestIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.RequestPasswordResetCode,
+		)
+		authGroup.POST("/password-reset",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeVerifyIPKey, account.ScenePasswordReset), cfg.Auth.RateLimit.CodeVerifyIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.ResetPassword,
+		)
+
+		v1.GET("/users/me/security", authRequired, handler.Security)
+		v1.POST("/users/me/email/code",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeIPKey, account.SceneEmailBind), cfg.Auth.RateLimit.CodeRequestIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			authRequired,
+			handler.RequestBindEmailCode,
+		)
+		v1.PUT("/users/me/email",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeVerifyIPKey, account.SceneEmailBind), cfg.Auth.RateLimit.CodeVerifyIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			authRequired,
+			handler.BindEmail,
+		)
+		v1.POST("/users/me/deletion/code",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeIPKey, account.SceneAccountDelete), cfg.Auth.RateLimit.CodeRequestIPLimit),
+			authRequired,
+			handler.RequestDeleteCode,
+		)
+		v1.POST("/users/me/deletion",
+			middleware.IPRateLimit(deps.Limiter, ipKey(auth.EmailCodeVerifyIPKey, account.SceneAccountDelete), cfg.Auth.RateLimit.CodeVerifyIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			authRequired,
+			handler.DeleteAccount,
+		)
+		v1.DELETE("/users/me/identities/:provider", authRequired, handler.UnbindIdentity)
+	} else if svc != nil {
+		// 邮箱功能禁用时，仅保留安全概览与已有密码账号的注销能力。
+		v1.GET("/users/me/security", authRequired, handler.Security)
+		v1.POST("/users/me/deletion", middleware.BodyLimit(cfg.Auth.MaxBodyBytes), authRequired, handler.DeleteAccount)
+		v1.DELETE("/users/me/identities/:provider", authRequired, handler.UnbindIdentity)
+	}
+
+	oauthEnabled := cfg.Auth.OAuth.GitHub.Enabled || cfg.Auth.OAuth.Google.Enabled
+	if oauthEnabled {
+		authGroup.POST("/oauth/:provider/start",
+			middleware.IPRateLimit(deps.Limiter, auth.OAuthStartIPKey, cfg.Auth.RateLimit.OAuthStartIPLimit),
+			handler.OAuthStart,
+		)
+		authGroup.POST("/oauth/:provider/bind",
+			middleware.IPRateLimit(deps.Limiter, auth.OAuthStartIPKey, cfg.Auth.RateLimit.OAuthStartIPLimit),
+			authRequired,
+			handler.OAuthBindStart,
+		)
+		authGroup.GET("/oauth/:provider/callback",
+			middleware.IPRateLimit(deps.Limiter, auth.OAuthCallbackIPKey, cfg.Auth.RateLimit.OAuthCallbackIPLimit),
+			handler.OAuthCallback,
+		)
+		authGroup.POST("/oauth/exchange",
+			middleware.IPRateLimit(deps.Limiter, auth.OAuthExchangeIPKey, cfg.Auth.RateLimit.OAuthExchangeIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.OAuthExchange,
+		)
+	}
+
+	if cfg.Auth.QR.Enabled {
+		authGroup.POST("/qr",
+			middleware.IPRateLimit(deps.Limiter, auth.QRCreateIPKey, cfg.Auth.RateLimit.QRCreateIPLimit),
+			handler.QRCreate,
+		)
+		authGroup.POST("/qr/:qrId/poll",
+			middleware.IPRateLimit(deps.Limiter, auth.QRPollIPKey, cfg.Auth.RateLimit.QRPollIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.QRPoll,
+		)
+		authGroup.POST("/qr/:qrId/cancel",
+			middleware.IPRateLimit(deps.Limiter, auth.QRPollIPKey, cfg.Auth.RateLimit.QRPollIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			handler.QRCancel,
+		)
+		authGroup.POST("/qr/:qrId/scan",
+			middleware.IPRateLimit(deps.Limiter, auth.QRConfirmIPKey, cfg.Auth.RateLimit.QRConfirmIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			authRequired,
+			handler.QRScan,
+		)
+		authGroup.POST("/qr/:qrId/confirm",
+			middleware.IPRateLimit(deps.Limiter, auth.QRConfirmIPKey, cfg.Auth.RateLimit.QRConfirmIPLimit),
+			middleware.BodyLimit(cfg.Auth.MaxBodyBytes),
+			authRequired,
+			handler.QRConfirm,
+		)
+	}
 }

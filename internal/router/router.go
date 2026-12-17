@@ -14,6 +14,7 @@ import (
 	"gopulse/internal/config"
 	"gopulse/internal/health"
 	"gopulse/internal/middleware"
+	"gopulse/internal/modules/account"
 	"gopulse/internal/response"
 )
 
@@ -28,6 +29,7 @@ type Deps struct {
 	Signer   *auth.Signer
 	Sessions *auth.SessionStore
 	Limiter  *auth.RateLimiter
+	Account  *account.Service
 }
 
 // New 创建并配置 Gin 引擎。
