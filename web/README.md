@@ -42,7 +42,7 @@ npm run test:watch
 npm run preview
 ```
 
-测试使用 Vitest、Testing Library 和 MSW，不依赖真实后端。根目录 `make check` 执行 Go 静态检查、Go 测试，以及前端 lint、组件测试和生产构建。浏览器检查需单独执行。
+测试使用 Vitest、Testing Library 和 MSW，不依赖真实后端。根目录 `make check` 执行 Go 格式检查、静态检查、Go 测试，以及前端 lint、组件测试和生产构建。浏览器检查不在 `make check` 中，CI 的 `Web browser` 任务会自动执行；本地需要单独运行。
 
 ## 数据与会话
 
@@ -71,7 +71,7 @@ src/
 
 ## 浏览器检查
 
-浏览器脚本使用 Playwright 拦截 API，验证三种屏幕宽度下的主要页面、横向溢出和发帖弹层键盘操作。先启动开发服务器，再执行：
+浏览器脚本使用 Playwright 拦截 API，验证三种屏幕宽度下的主要页面、横向溢出和发帖弹层键盘操作。CI 的 `Web browser` 任务会自动安装 Chromium、启动开发服务器并执行脚本；本地先启动开发服务器，再执行：
 
 ```bash
 npx playwright install chromium

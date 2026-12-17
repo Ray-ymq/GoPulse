@@ -19,7 +19,7 @@ Web 前端提供注册登录、发帖、热榜、关注流、帖子详情与互�
 
 ## 本地运行
 
-需要 Go 1.26.7+、Node.js 26+、npm、Make、Docker 和 Docker Compose。下列命令在仓库根目录执行，密钥生成命令需要 OpenSSL。
+需要 Go 1.26.7+、Node.js 26+（版本记录在 [`.nvmrc`](.nvmrc)）、npm、Make、Docker 和 Docker Compose。下列命令在仓库根目录执行，密钥生成命令需要 OpenSSL。
 
 ### 1. 启动中间件并建表
 
@@ -211,19 +211,36 @@ cp configs/config.example.yaml configs/config.yaml
 | `make infra-logs` | 查看中间件日志 |
 | `make run` | 启动后端 |
 | `make migrate-up` / `make migrate-version` | 执行全部迁移 / 查看迁移版本 |
-| `make test` / `make vet` | 后端测试 / Go 静态检查 |
+| `make fmt-check` / `make vet` | Go 代码格式检查 / 静态检查 |
+| `make test` / `make test-race` | 后端测试 / 后端竞态检测测试 |
 | `make build` | 构建后端和迁移工具 |
+| `make ci-backend` | CI 使用的后端检查：格式、静态检查、竞态测试与构建 |
 | `make web-install` / `make web-dev` | 安装前端依赖 / 启动前端 |
 | `make web-check` | 前端静态检查、组件测试和生产构建 |
-| `make check` | Go 静态检查、Go 测试和 `web-check` |
+| `make check` | Go 格式检查、静态检查、Go 测试和 `web-check` |
 
 `make migrate-down` 会回滚全部迁移并删除业务表和数据。仅回滚一步时，使用 `go run ./cmd/migrate -action down -steps 1`；执行前先确认目标数据库。
 
 端到端脚本位于 [scripts/](scripts/)，覆盖通知、互动、关注流、热榜和消息恢复。脚本需要运行中的后端、已完成迁移的 Docker 中间件，以及 `curl` 和 Python 3。脚本会写入测试数据，部分脚本还会修改缓存、消息绑定或停止 RabbitMQ，应在本地测试环境执行。前端开发、组件测试和浏览器检查说明见 [web/README.md](web/README.md)。
 
+### 持续集成
+
+PR 以及 `main`、`main-refactor`、`develop/**` 分支的推送会运行 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。手动触发时除提交信息检查外都会运行：
+
+| 任务 | 内容 |
+|---|---|
+| Commit messages | 仅 PR 运行，校验 PR 新增提交的 commitlint 规范 |
+| Backend | `make ci-backend`：Go 格式检查、`go vet`、竞态测试和构建 |
+| Frontend | `npm ci` 后执行 `make web-check`：lint、组件测试和生产构建 |
+| Web browser | 启动开发服务器并运行 Playwright 浏览器冒烟 |
+| CI result | 汇总以上任务，作为分支保护需要配置的唯一必需检查 |
+
+工作流只申请 `contents: read` 权限，不使用 Secret。维护者需要在 GitHub 分支保护中将 `CI result` 设为必需状态检查。CI 不启动 MySQL、RabbitMQ，依赖中间件的 Go 测试会跳过；端到端脚本仍需在本地或独立测试环境执行。
+
 ## 目录与文档
 
 ```text
+.github/workflows/   CI 工作流
 cmd/server/          后端入口与后台任务生命周期
 cmd/migrate/         数据库迁移命令
 internal/modules/    user、post、follow、interaction、notification、feed、hot

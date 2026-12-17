@@ -1,9 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: ['**']
   pull_request:
+  push:
+    branches:
+      - main
+      - main-refactor
+      - 'develop/**'
   workflow_dispatch:
 
 permissions:
@@ -11,17 +14,40 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  backend:
-    name: Go 检查与测试
+  commits:
+    name: Commit messages
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install commitlint
+        run: npm ci --ignore-scripts
+      - name: Validate pull request commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run commitlint -- --from "$BASE_SHA" --to "$HEAD_SHA"
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -29,70 +55,102 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
-      - name: 启动测试依赖
-        run: docker compose up -d --wait --wait-timeout 180
-      - name: 执行数据库迁移
-        run: make migrate-up
-      - name: 检查、测试和构建后端
-        run: |
-          go vet ./...
-          go test -race -count=1 ./...
-          make build
-      - name: 输出测试依赖日志
-        if: failure()
-        run: docker compose logs --no-color
-      - name: 清理测试依赖
-        if: always()
-        run: docker compose down --volumes
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Run backend checks
+        run: make ci-backend
 
-  web:
-    name: 前端检查与测试
+  frontend:
+    name: Frontend
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '26'
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - name: 安装浏览器
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Run frontend checks
+        run: make web-check
+
+  browser:
+    name: Web browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Install Chromium
+        working-directory: web
         run: npx playwright install --with-deps chromium
-      - name: 运行浏览器检查
+      - name: Run browser smoke
+        working-directory: web
         run: |
-          npm run dev -- --host 127.0.0.1 --port 3000 --strictPort > /tmp/gopulse-vite.log 2>&1 &
-          web_server_pid=$!
-          trap 'kill "$web_server_pid" 2>/dev/null || true' EXIT
-          for attempt in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:3000 > /dev/null; then
-              npm run test:browser
-              exit 0
+          set -euo pipefail
+          npm run dev -- --host 127.0.0.1 > /tmp/gopulse-vite.log 2>&1 &
+          server_pid=$!
+          cleanup() {
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:3000/ > /dev/null; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null || [ "$attempt" -eq 30 ]; then
+              cat /tmp/gopulse-vite.log
+              exit 1
             fi
             sleep 1
           done
-          cat /tmp/gopulse-vite.log
-          exit 1
+          GOPULSE_WEB_URL=http://127.0.0.1:3000 npm run test:browser
 
   result:
     name: CI result
-    needs: [backend, web]
     if: always()
+    needs: [commits, backend, frontend, browser]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: 确认后端与前端检查均已通过
+      - name: Require all applicable checks to succeed
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMITS_RESULT: ${{ needs.commits.result }}
           BACKEND_RESULT: ${{ needs.backend.result }}
-          WEB_RESULT: ${{ needs.web.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
-          test "$BACKEND_RESULT" = success
-          test "$WEB_RESULT" = success
+          set -euo pipefail
+          require_result() {
+            local name="$1" expected="$2" actual="$3"
+            if [ "$actual" != "$expected" ]; then
+              echo "${name}: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+          }
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            expected_commits=success
+          else
+            expected_commits=skipped
+          fi
+          require_result "Commit messages" "$expected_commits" "$COMMITS_RESULT"
+          require_result "Backend" success "$BACKEND_RESULT"
+          require_result "Frontend" success "$FRONTEND_RESULT"
+          require_result "Web browser" success "$BROWSER_RESULT"
+          echo "All applicable CI checks passed."
