@@ -218,7 +218,9 @@ it('关注通知链接到关注者主页', async () => {
     [{ path: '/notifications', element: <NotificationsPage /> }],
     '/notifications',
   )
-  const link = await screen.findByRole('link', { name: '查看主页 →' })
+  const link = await screen.findByRole('link', {
+    name: /Bob.*关注了你/,
+  })
   expect(link).toHaveAttribute('href', `/users/${other.id}`)
 })
 it('我赞过页面按关系列表展示帖子', async () => {
@@ -238,7 +240,7 @@ it('我赞过页面按关系列表展示帖子', async () => {
   ).toBeInTheDocument()
   expect(await screen.findByText('用户主页帖子')).toBeInTheDocument()
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: /已赞/ })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /取消点赞/ })).toHaveAttribute(
       'aria-pressed',
       'true',
     ),
@@ -302,15 +304,15 @@ it.each([
   {
     kind: 'likes',
     action: 'like',
-    remove: /已赞/,
+    remove: /取消点赞/,
     add: /收藏/,
     empty: '还没有赞过的帖子。',
   },
   {
     kind: 'collects',
     action: 'collect',
-    remove: /已收藏/,
-    add: /赞/,
+    remove: /取消收藏/,
+    add: /点赞/,
     empty: '还没有收藏的帖子。',
   },
 ] as const)('$kind 失效后更新另一项互动仍会重新读取列表', async (test) => {

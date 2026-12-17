@@ -295,12 +295,11 @@ it('互动未知时只发送 PUT，晚到 GET 不覆盖写入', async () => {
   )
   renderPage(<PostCard post={post} />)
   expect(screen.getByText('<script>hello</script>')).toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: /♡ 赞/ }))
+  await userEvent.click(screen.getByRole('button', { name: /点赞，当前 3 次/ }))
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: /已赞/ })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    ),
+    expect(
+      screen.getByRole('button', { name: /取消点赞/ }),
+    ).toHaveAttribute('aria-pressed', 'true'),
   )
   release()
   expect(methods).toEqual(['PUT'])
@@ -381,12 +380,11 @@ it('点赞失败回滚选中状态并保留计数', async () => {
     ),
   )
   renderPage(<PostCard post={post} />)
-  await userEvent.click(screen.getByRole('button', { name: /♡ 赞/ }))
+  await userEvent.click(screen.getByRole('button', { name: /点赞，当前 3 次/ }))
   await screen.findByText('服务暂时不可用，请稍后重试。')
-  expect(screen.getByRole('button', { name: /♡ 赞 3/ })).toHaveAttribute(
-    'aria-pressed',
-    'false',
-  )
+  expect(
+    screen.getByRole('button', { name: /点赞，当前 3 次/ }),
+  ).toHaveAttribute('aria-pressed', 'false')
 })
 it('登录 429 倒计时期间禁止重复提交', async () => {
   let calls = 0
@@ -501,10 +499,10 @@ it('全部已读不预先改写缓存，刷新保留执行后新通知的未读�
   await userEvent.click(
     screen.getByRole('button', { name: '确认全部标为已读' }),
   )
-  expect(screen.getAllByText(/● 未读/)).toHaveLength(1)
+  expect(screen.getAllByText('未读')).toHaveLength(1)
   release()
   await screen.findByText('1 条未读')
-  expect(screen.getAllByText(/● 未读/)).toHaveLength(1)
+  expect(screen.getAllByText('未读')).toHaveLength(1)
   expect(screen.getAllByText('赞了你的帖子')).toHaveLength(2)
 })
 
@@ -554,7 +552,7 @@ it('切换会话后旧互动请求不阻塞新会话按钮', async () => {
     }),
   )
   renderPage(<PostCard post={post} />)
-  await userEvent.click(screen.getByRole('button', { name: /♡ 赞/ }))
+  await userEvent.click(screen.getByRole('button', { name: /点赞，当前 3 次/ }))
   await ready
   act(() =>
     acceptLogin({
@@ -563,7 +561,9 @@ it('切换会话后旧互动请求不阻塞新会话按钮', async () => {
       user: { ...user, id: '2131807509009141762' },
     }),
   )
-  expect(await screen.findByRole('button', { name: /♡ 赞/ })).toBeEnabled()
+  expect(
+    await screen.findByRole('button', { name: /点赞，当前 3 次/ }),
+  ).toBeEnabled()
   release()
   await waitFor(() =>
     expect(

@@ -4,7 +4,6 @@ import {
   createBrowserRouter,
   Navigate,
   Outlet,
-  ScrollRestoration,
   useLocation,
 } from 'react-router-dom'
 import { AppLayout } from './layouts/AppLayout'
@@ -12,7 +11,6 @@ import CommunityLayout from './components/layout/CommunityLayout'
 import { RequireAuth } from './auth/RequireAuth'
 import { useAuth } from './auth/AuthProvider'
 import { Skeleton } from './components/ui/UI'
-import { cx } from './styles/classes'
 import { RouteError } from './app/ErrorBoundary'
 const AuthPage = lazy(() => import('./pages/AuthPage'))
 const FeedPage = lazy(() => import('./pages/FeedPage'))
@@ -53,7 +51,7 @@ function Root() {
     let focused = false
     const focusHeading = () => {
       const heading = document.querySelector<HTMLElement>(
-        `main h1, .${cx('gp-auth-form')} h1`,
+        'main h1, .auth-panel .auth-title',
       )
       if (heading && !focused) {
         heading.tabIndex = -1
@@ -69,10 +67,17 @@ function Root() {
   }, [location.pathname])
   return (
     <>
-      <Suspense fallback={<Skeleton />}>
+      <Suspense
+        fallback={
+          <div className="ui-root">
+            <div className="page-wrap">
+              <Skeleton />
+            </div>
+          </div>
+        }
+      >
         <Outlet />
       </Suspense>
-      <ScrollRestoration />
     </>
   )
 }

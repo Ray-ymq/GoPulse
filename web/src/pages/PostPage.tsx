@@ -1,8 +1,7 @@
-import { cx } from '../styles/classes'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, type InfiniteData } from '@tanstack/react-query'
 import { queryClient } from '../app/queryClient'
-import { Link, useLocation, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ApiError,
   request,
@@ -13,26 +12,37 @@ import type { Comment, Post, Page } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
 import { session } from '../auth/session'
 import { patchPost, resetPages, usePages } from '../features/posts'
-import { PostCard } from '../components/PostCard'
+import { PostActions } from '../components/PostActions'
+import { FollowButton } from '../components/FollowButton'
 import { Avatar, Failure, Skeleton } from '../components/ui/UI'
+import { Icon } from '../components/Icon'
 import { codepoints, contentError, exactTime, time, unique } from '../lib/utils'
 import { useFeedback } from '../app/Feedback'
 import { useDraft } from '../features/drafts'
+
 export default function PostPage() {
   const { postId = '' } = useParams()
   if (!/^[1-9][0-9]*$/.test(postId)) return <Missing />
   return <PostDetail key={postId} id={postId} />
 }
+
 function Missing() {
   return (
-    <div className={cx('gp-card gp-empty')}>
-      <h1 tabIndex={-1}>帖子不存在或已被删除</h1>
-      <Link to="/hot">返回热榜</Link>
+    <div className="page-wrap page-wrap--narrow post-detail-empty">
+      <div className="empty-state">
+        <h1 tabIndex={-1}>帖子不存在或已被删除</h1>
+        <Link className="btn btn--primary" to="/hot">
+          返回热榜
+        </Link>
+      </div>
     </div>
   )
 }
+
 function PostDetail({ id }: { id: string }) {
-  const feedback = useFeedback(),
+  const navigate = useNavigate(),
+    auth = useAuth(),
+    feedback = useFeedback(),
     [copy, setCopy] = useState(false)
   const query = useQuery({
     queryKey: ['post', id],
@@ -40,27 +50,32 @@ function PostDetail({ id }: { id: string }) {
   })
   if (query.error instanceof ApiError && query.error.status === 404)
     return <Missing />
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      feedback('链接已复制')
+    } catch {
+      setCopy(true)
+    }
+  }
   return (
-    <>
-      <div className={cx('gp-page-heading')}>
-        <Link to="/hot">← 返回热榜</Link>
+    <div className="page-wrap page-wrap--narrow">
+      <div className="detail-top">
+        <button type="button" className="text-btn" onClick={() => navigate(-1)}>
+          <Icon name="arrow-left" />
+          返回
+        </button>
         <button
-          onClick={() =>
-            void (async () => {
-              try {
-                await navigator.clipboard.writeText(window.location.href)
-                feedback('链接已复制')
-              } catch {
-                setCopy(true)
-              }
-            })()
-          }
+          type="button"
+          className="text-btn"
+          onClick={() => void copyLink()}
         >
+          <Icon name="link" />
           复制链接
         </button>
       </div>
       {copy && (
-        <label>
+        <label className="copy-link-field">
           请手动复制链接
           <input
             readOnly
@@ -75,10 +90,52 @@ function PostDetail({ id }: { id: string }) {
       )}
       {query.data && (
         <>
-          <h1 className={cx('gp-visually-hidden')} tabIndex={-1}>
+          <h1 className="sr-only" tabIndex={-1}>
             帖子详情
           </h1>
-          <PostCard post={query.data} full />
+          <article className="detail-card">
+            <header className="detail-author-row">
+              <Link
+                className="detail-author-link"
+                to={`/users/${query.data.author.id}`}
+              >
+                <Avatar user={query.data.author} size="md" />
+                <div className="detail-byline">
+                  <div className="detail-author-name">
+                    {query.data.author.nickname}
+                  </div>
+                  <div className="detail-author-meta">
+                    @{query.data.author.username}
+                    <span aria-hidden="true"> · </span>
+                    <time
+                      dateTime={query.data.created_at}
+                      title={exactTime(query.data.created_at)}
+                    >
+                      {time(query.data.created_at)}
+                    </time>
+                  </div>
+                </div>
+              </Link>
+              {auth.user && auth.user.id !== query.data.author.id && (
+                <FollowButton userId={query.data.author.id} />
+              )}
+            </header>
+            <p className="detail-content">{query.data.content}</p>
+            <PostActions
+              post={query.data}
+              className="detail-actions"
+              detail
+            >
+              <button
+                type="button"
+                className="copy-btn"
+                onClick={() => void copyLink()}
+              >
+                <Icon name="link" />
+                复制链接
+              </button>
+            </PostActions>
+          </article>
           <CommentsWrapper
             id={id}
             count={query.data.comment_count}
@@ -86,9 +143,10 @@ function PostDetail({ id }: { id: string }) {
           />
         </>
       )}
-    </>
+    </div>
   )
 }
+
 function CommentsWrapper(props: {
   id: string
   count: number
@@ -97,6 +155,7 @@ function CommentsWrapper(props: {
   const auth = useAuth()
   return <Comments key={`${auth.snapshot.epoch}:${auth.user?.id}`} {...props} />
 }
+
 function Comments({
   id,
   count,
@@ -186,102 +245,123 @@ function Comments({
   }
   if (query.error instanceof ApiError && query.error.status === 404)
     return <Missing />
-  const row = (comment: Comment) => (
+  const row = (comment: Comment, isPending = false) => (
     <article
       id={`comment-${comment.id}`}
       key={comment.id}
-      className={cx('gp-comment')}
+      className={`comment${isPending ? ' comment--new' : ''}`}
     >
-      <header>
-        <Link className={cx('gp-author')} to={`/users/${comment.author.id}`}>
-          <Avatar user={comment.author} />
-          <div>
-            <strong>{comment.author.nickname}</strong>
-            <br />
-            <time title={exactTime(comment.created_at)}>
-              {time(comment.created_at)}
-            </time>
-          </div>
-        </Link>
-      </header>
-      <p className={cx('gp-content')}>{comment.content}</p>
+      <Avatar user={comment.author} size="sm" />
+      <div className="comment-body">
+        <div className="comment-head">
+          <Link
+            className="comment-author-link"
+            to={`/users/${comment.author.id}`}
+          >
+            <span className="comment-author">{comment.author.nickname}</span>
+            <span className="comment-handle">
+              @{comment.author.username}
+            </span>
+          </Link>
+          {isPending && <span className="comment-tag">刚刚发表</span>}
+          <time
+            className="comment-time"
+            dateTime={comment.created_at}
+            title={exactTime(comment.created_at)}
+          >
+            {time(comment.created_at)}
+          </time>
+        </div>
+        <p className="comment-text">{comment.content}</p>
+      </div>
     </article>
   )
+  const over = !!content && !!contentError(content, 1000)
   return (
-    <section id="comments" className={cx('gp-card')}>
-      <h2>评论 {count}</h2>
+    <section id="comments" className="comments-section">
+      <div className="section-head">
+        <h2 id="commentsTitle">
+          评论 <span className="section-count">{count}</span>
+        </h2>
+        <span className="section-note">按时间 · 从早到晚</span>
+      </div>
       {auth.user ? (
         <form
+          className="comment-form"
           onSubmit={(event) => {
             if (uncertain) event.preventDefault()
             else void publish(event)
           }}
         >
-          <label htmlFor="comment-content">发表评论</label>
-          <textarea
-            id="comment-content"
-            value={content}
-            disabled={busy}
-            onChange={(event) => setContent(event.target.value)}
-            aria-describedby="comment-length"
-          />
-          <p id="comment-length">
-            {codepoints(content.trim())} / 1000
-            {content &&
-              contentError(content, 1000) &&
-              ` · ${contentError(content, 1000)}`}
-          </p>
-          {!!error && <Failure error={error} />}
-          {uncertain ? (
-            <div role="alert">
-              <p>评论可能已经发布，请先确认再重试。</p>
-              <button
-                type="button"
-                onClick={() => {
-                  refreshPost()
-                  void resetPages(key)
-                }}
-              >
-                刷新帖子与评论确认
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void publish()}
-              >
-                未发布，重新提交
-              </button>
-            </div>
-          ) : (
-            <button
-              className={cx('gp-primary')}
-              disabled={busy || !!contentError(content, 1000)}
+          <div className="comment-form-row">
+            <Avatar user={auth.user} size="sm" me />
+            <label className="sr-only" htmlFor="comment-content">
+              发表评论
+            </label>
+            <textarea
+              id="comment-content"
+              rows={2}
+              placeholder="写下你的想法……"
+              value={content}
+              disabled={busy}
+              onChange={(event) => setContent(event.target.value)}
+              aria-describedby="comment-length"
+            />
+          </div>
+          <div className="comment-form-foot">
+            <p
+              id="comment-length"
+              className={`char-count${over ? ' is-over' : ''}`}
             >
-              {busy ? '正在发布…' : '发表评论'}
-            </button>
-          )}
+              {codepoints(content.trim())} / 1000
+              {over && ` · ${contentError(content, 1000)}`}
+            </p>
+            {uncertain ? (
+              <div role="alert" className="warning-box">
+                <p>评论可能已经发布，请先确认再重试。</p>
+                <button
+                  type="button"
+                  className="btn btn--quiet btn--small"
+                  onClick={() => {
+                    refreshPost()
+                    void resetPages(key)
+                  }}
+                >
+                  刷新帖子与评论确认
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small"
+                  disabled={busy}
+                  onClick={() => void publish()}
+                >
+                  未发布，重新提交
+                </button>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                className="btn btn--primary btn--small"
+                disabled={busy || over}
+              >
+                {busy ? '正在发布…' : '发表评论'}
+              </button>
+            )}
+          </div>
+          {!!error && <Failure error={error} />}
         </form>
       ) : (
         <Link
+          className="btn btn--primary"
           to={`/login?next=${encodeURIComponent(location.pathname + '#comments')}`}
         >
           登录后参与评论
         </Link>
       )}
       {pending.length > 0 && (
-        <section>
-          <h3>刚刚发表</h3>
-          {pending.map(row)}
-        </section>
-      )}
-      <p className={cx('gp-meta')}>
-        评论按发布顺序排列。重新加载将从第一页开始。
-      </p>
-      <button disabled={query.isFetching} onClick={() => void resetPages(key)}>
-        重新从第一页加载评论
-      </button>
-      {target && !found && !query.isPending && (
-        <p role="status">目标评论尚未加载，可继续加载评论查看。</p>
+        <div className="posted-comments">
+          {pending.map((comment) => row(comment, true))}
+        </div>
       )}
       {query.isPending && <Skeleton />}
       {query.isError && (
@@ -294,21 +374,43 @@ function Comments({
           }
         />
       )}
-      {!query.isPending && !items.length && (
-        <p className={cx('gp-empty')}>还没有评论。</p>
+      {!query.isPending && !items.length && !pending.length && (
+        <p className="empty-state">还没有评论。</p>
       )}
-      {items.map(row)}
+      {target && !found && !query.isPending && (
+        <p role="status" className="list-end">
+          目标评论尚未加载，可继续加载评论查看。
+        </p>
+      )}
+      <div className="comment-list">
+        {items.map((comment) => row(comment))}
+      </div>
+      <button
+        type="button"
+        className="btn btn--quiet comment-more"
+        disabled={query.isFetching}
+        onClick={() =>
+          void resetPages(key).then(() => scrollCommentsToTop())
+        }
+      >
+        重新从第一页加载评论
+      </button>
       {query.hasNextPage ? (
         <button
-          className={cx('gp-load')}
+          type="button"
+          className="btn btn--quiet comment-more"
           disabled={query.isFetching}
           onClick={() => void query.fetchNextPage()}
         >
-          加载更多
+          {query.isFetchingNextPage ? '正在加载…' : '加载更多评论'}
         </button>
       ) : (
-        items.length > 0 && <p className={cx('gp-empty')}>没有更多了</p>
+        items.length > 0 && <p className="list-end">没有更多了</p>
       )}
     </section>
   )
+}
+
+function scrollCommentsToTop() {
+  document.getElementById('comments')?.scrollIntoView({ block: 'start' })
 }

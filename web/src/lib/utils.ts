@@ -59,3 +59,9 @@ export const number = (value: number) =>
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value)
+
+export function scrollMainToTop() {
+  const main = document.getElementById('mainScroll')
+  if (main) main.scrollTop = 0
+  else window.scrollTo(0, 0)
+}

@@ -1,5 +1,4 @@
-import { cx } from '../../styles/classes'
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -8,29 +7,43 @@ import {
   useNavigate,
   useSearchParams,
 } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../auth/AuthProvider'
 import { useUnread } from '../../features/notifications'
 import { Compose } from '../../features/Compose'
+import { useComposeOpen } from '../../features/compose'
+import { useFeedback } from '../../app/Feedback'
 import { Avatar, Failure, Skeleton } from '../ui/UI'
-import { request } from '../../api/http'
-import type { Post } from '../../api/types'
+import { BrandMark, Icon, IconSprite } from '../Icon'
+
+function useMobileDevice() {
+  const [mobile, setMobile] = useState(
+    () =>
+      typeof matchMedia !== 'undefined' &&
+      matchMedia('(max-width: 760px)').matches,
+  )
+  useEffect(() => {
+    const media = matchMedia('(max-width: 760px)')
+    const change = () => setMobile(media.matches)
+    change()
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [])
+  return mobile
+}
+
 export default function CommunityLayout() {
   const auth = useAuth(),
     unread = useUnread(),
     location = useLocation(),
     navigate = useNavigate(),
-    [params, setParams] = useSearchParams()
-  const [wide, setWide] = useState(
-    () => matchMedia('(min-width: 1180px)').matches,
-  )
+    [params] = useSearchParams(),
+    feedback = useFeedback(),
+    mobile = useMobileDevice(),
+    openCompose = useComposeOpen()
   const detail = location.pathname.startsWith('/posts/')
-  useEffect(() => {
-    const media = matchMedia('(min-width: 1180px)')
-    const change = () => setWide(media.matches)
-    media.addEventListener('change', change)
-    return () => media.removeEventListener('change', change)
-  }, [])
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const positions = useRef<Record<string, number>>({})
+
   useEffect(() => {
     if (
       params.get('compose') === '1' &&
@@ -49,149 +62,193 @@ export default function CommunityLayout() {
     location.search,
     navigate,
   ])
-  function compose() {
-    const next = new URLSearchParams(params)
-    next.set('compose', '1')
-    if (!auth.user)
-      navigate(
-        `/login?next=${encodeURIComponent(location.pathname + '?' + next.toString())}`,
-      )
-    else setParams(next)
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const store = positions.current
+    const path = location.pathname
+    el.scrollTop = store[path] ?? 0
+    return () => {
+      store[path] = el.scrollTop
+    }
+  }, [location.pathname])
+
+  const unreadCount = unread.data?.unread_count ?? 0
+  const badge =
+    auth.user && unreadCount > 0 ? (
+      <span className="nav-badge">
+        {unreadCount > 99 ? '99+' : unreadCount}
+      </span>
+    ) : null
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      feedback('链接已复制')
+    } catch {
+      feedback('请手动复制地址栏中的链接')
+    }
   }
-  const nav = (
-    <>
-      <NavLink to="/feed">
-        ◫ <span>关注</span>
-      </NavLink>
-      <NavLink to="/hot">
-        ↗ <span>热榜</span>
-      </NavLink>
-      <button
-        className={cx('gp-mobile-compose')}
-        aria-label="发帖"
-        onClick={compose}
-      >
-        ＋
-      </button>
-      <NavLink
-        to="/notifications"
-        aria-label={`通知${auth.user && unread.data ? `，${unread.data.unread_count} 条未读` : ''}`}
-      >
-        ♧ <span>通知</span>
-        {auth.user && !!unread.data?.unread_count && (
-          <b className={cx('gp-badge')}>
-            {unread.data.unread_count > 99 ? '99+' : unread.data.unread_count}
-          </b>
-        )}
-      </NavLink>
-      <NavLink to="/settings/profile">
-        ◎ <span>我的</span>
-      </NavLink>
-    </>
-  )
+
   return (
-    <div className={cx(`gp-app ${detail ? 'gp-reading' : ''}`)}>
-      <a className={cx('gp-skip')} href="#main">
-        跳到主要内容
-      </a>
-      <aside className={cx('gp-sidebar')}>
-        <Link to="/hot" className={cx('gp-brand')}>
-          <img src="/favicon.svg" alt="" width={40} height={40} /> GoPulse
-        </Link>
-        <nav aria-label="主导航">{nav}</nav>
-        <button className={cx('gp-primary gp-wide')} onClick={compose}>
-          ＋ 发帖
-        </button>
-        <div className={cx('gp-sidebar-user')}>
+    <div
+      className="ui-root device-frame"
+      data-device={mobile ? 'mobile' : 'desktop'}
+      data-screen={detail ? 'detail' : 'main'}
+    >
+      <IconSprite />
+      <div className="app-shell">
+        <aside className="rail" aria-label="主导航">
+          <Link className="rail-brand" to="/hot">
+            <BrandMark />
+            <div>
+              <div className="brand-name">GoPulse</div>
+              <div className="brand-sub">COMMUNITY SIGNAL</div>
+            </div>
+          </Link>
+          <nav className="rail-nav" aria-label="社区导航">
+            <NavLink className="rail-link" to="/feed">
+              <Icon name="home" />
+              <span>关注流</span>
+            </NavLink>
+            <NavLink className="rail-link" to="/hot">
+              <Icon name="flame" />
+              <span>热榜</span>
+            </NavLink>
+            <NavLink
+              className="rail-link"
+              to="/notifications"
+              aria-label={`通知${auth.user ? `，${unreadCount} 条未读` : ''}`}
+            >
+              <Icon name="bell" />
+              <span>通知</span>
+              {badge}
+            </NavLink>
+          </nav>
+          <button
+            type="button"
+            className="rail-compose"
+            onClick={openCompose}
+          >
+            <Icon name="plus" />
+            写一条
+          </button>
+          <div className="rail-spacer" />
           {auth.checking ? (
-            <Skeleton />
+            <div className="rail-user">
+              <span className="rail-user-meta">正在确认登录状态…</span>
+            </div>
           ) : auth.user ? (
-            <Link to="/settings/profile">
-              <Avatar user={auth.user} />
-              <span>
-                <strong>{auth.user.nickname}</strong>
-                <br />@{auth.user.username}
+            <Link className="rail-user" to="/settings/profile">
+              <Avatar user={auth.user} me />
+              <span className="rail-user-copy">
+                <span className="rail-user-name">{auth.user.nickname}</span>
+                <span className="rail-user-meta">@{auth.user.username}</span>
               </span>
+              <Icon name="chevron-right" />
             </Link>
           ) : (
             <Link
+              className="rail-user"
               to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`}
             >
-              登录 / 注册 →
+              <Icon name="user" />
+              <span className="rail-user-copy">
+                <span className="rail-user-name">登录 / 注册</span>
+                <span className="rail-user-meta">加入 GoPulse</span>
+              </span>
+              <Icon name="chevron-right" />
             </Link>
           )}
+        </aside>
+
+        <div className="viewport">
+          <header className="mobile-top">
+            <div className="mobile-top-default">
+              <Link className="mobile-brand" to="/hot">
+                <BrandMark className="brand-mark" />
+                <span className="mobile-brand-name">GoPulse</span>
+                <span className="mobile-screen-label">轻社区</span>
+              </Link>
+            </div>
+            <div className="mobile-top-detail">
+              <button
+                type="button"
+                className="mobile-top-btn"
+                aria-label="返回上一页"
+                onClick={() => navigate(-1)}
+              >
+                <Icon name="arrow-left" />
+              </button>
+              <span className="mobile-detail-title">帖子</span>
+              <button
+                type="button"
+                className="mobile-top-btn"
+                aria-label="复制帖子链接"
+                onClick={() => void copyLink()}
+              >
+                <Icon name="link" />
+              </button>
+            </div>
+          </header>
+
+          <div className="main-scroll" id="mainScroll" ref={scrollRef}>
+            <main id="main" tabIndex={-1} className="screen">
+              {auth.error && (
+                <div className="page-wrap">
+                  <Failure error={auth.error} retry={() => void auth.retry()} />
+                </div>
+              )}
+              <Suspense
+                fallback={
+                  <div className="page-wrap">
+                    <Skeleton />
+                  </div>
+                }
+              >
+                <Outlet context={{ inShell: true }} />
+              </Suspense>
+            </main>
+          </div>
+
+          <nav className="mobile-nav" aria-label="手机底部导航">
+            <NavLink className="mobile-nav-btn" to="/feed">
+              <Icon name="home" />
+              <span>关注</span>
+            </NavLink>
+            <NavLink className="mobile-nav-btn" to="/hot">
+              <Icon name="flame" />
+              <span>热榜</span>
+            </NavLink>
+            <button
+              type="button"
+              className="mobile-nav-btn"
+              aria-label="发帖"
+              onClick={openCompose}
+            >
+              <span className="mobile-compose-circle">
+                <Icon name="plus" />
+              </span>
+              <span className="mobile-compose-label">发帖</span>
+            </button>
+            <NavLink
+              className="mobile-nav-btn"
+              to="/notifications"
+              aria-label={`通知${auth.user ? `，${unreadCount} 条未读` : ''}`}
+            >
+              <Icon name="bell" />
+              {badge}
+              <span>通知</span>
+            </NavLink>
+            <NavLink className="mobile-nav-btn" to="/settings/profile">
+              <Icon name="user" />
+              <span>我的</span>
+            </NavLink>
+          </nav>
         </div>
-      </aside>
-      <header className={cx('gp-mobile-header')}>
-        <Link to="/hot" className={cx('gp-brand')}>
-          <img src="/favicon.svg" alt="" width={36} height={36} /> GoPulse
-        </Link>
-        <span>轻社区</span>
-      </header>
-      <main id="main" className={cx('gp-main')} tabIndex={-1}>
-        {auth.error && (
-          <Failure error={auth.error} retry={() => void auth.retry()} />
-        )}
-        <Suspense fallback={<Skeleton />}>
-          <Outlet />
-        </Suspense>
-      </main>
-      {wide && location.pathname === '/feed' && <RightRail />}
-      {!detail && (
-        <nav className={cx('gp-mobile-nav')} aria-label="手机导航">
-          {nav}
-        </nav>
-      )}
+      </div>
       <Compose />
     </div>
-  )
-}
-function RightRail() {
-  const auth = useAuth()
-  const hot = useQuery({
-    queryKey: ['hot'],
-    queryFn: ({ signal }) =>
-      request<{
-        items: Post[]
-      }>('/hot', { signal }),
-    retry: false,
-  })
-  return (
-    <aside className={cx('gp-right')}>
-      <section className={cx('gp-card')}>
-        <p className={cx('gp-eyebrow')}>我的资料</p>
-        {auth.user && (
-          <>
-            <Avatar user={auth.user} />
-            <h2>{auth.user.nickname}</h2>
-            <p>{auth.user.bio || '在这里记录与分享。'}</p>
-            <Link to="/settings/profile">编辑资料 →</Link>
-          </>
-        )}
-      </section>
-      <section className={cx('gp-card')}>
-        <h2>热榜 Top 5</h2>
-        {hot.isPending && <Skeleton />}
-        {hot.isError && (
-          <Failure error={hot.error} retry={() => void hot.refetch()} />
-        )}
-        {hot.data?.items.length === 0 && <p>暂时没有上榜的内容。</p>}
-        {hot.data?.items.slice(0, 5).map((post, index) => (
-          <Link
-            className={cx('gp-mini-post')}
-            key={post.id}
-            to={`/posts/${post.id}`}
-          >
-            <b>{String(index + 1).padStart(2, '0')}</b>
-            <span>{post.content}</span>
-          </Link>
-        ))}
-        <Link to="/hot">查看热榜 →</Link>
-      </section>
-      <footer>
-        <Link to="/about">关于</Link> · <Link to="/status">服务状态</Link>
-        <p>GoPulse · 与想法相遇</p>
-      </footer>
-    </aside>
   )
 }

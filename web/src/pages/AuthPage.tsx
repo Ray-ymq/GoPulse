@@ -1,4 +1,3 @@
-import { cx } from '../styles/classes'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   Link,
@@ -12,17 +11,20 @@ import type { Login } from '../api/types'
 import { acceptLogin, useAuth } from '../auth/AuthProvider'
 import { session } from '../auth/session'
 import { Failure, Skeleton } from '../components/ui/UI'
+import { BrandMark, Icon, IconSprite } from '../components/Icon'
 import {
   codepoints,
   normalizeUsername,
   passwordBytes,
   safeNext,
 } from '../lib/utils'
+
 export default function AuthPage() {
   const auth = useAuth(),
     location = useLocation()
   return <AuthForm key={`${auth.snapshot.epoch}:${location.pathname}`} />
 }
+
 function AuthForm() {
   const location = useLocation(),
     navigate = useNavigate(),
@@ -44,9 +46,22 @@ function AuthForm() {
     const timer = setInterval(() => setNow(Date.now()), 250)
     return () => clearInterval(timer)
   }, [until])
-  if (auth.checking) return <Skeleton />
+  if (auth.checking)
+    return (
+      <div className="ui-root device-frame">
+        <div className="auth-loading">
+          <Skeleton />
+        </div>
+      </div>
+    )
   if (auth.error)
-    return <Failure error={auth.error} retry={() => void auth.retry()} />
+    return (
+      <div className="ui-root device-frame">
+        <div className="auth-loading">
+          <Failure error={auth.error} retry={() => void auth.retry()} />
+        </div>
+      </div>
+    )
   if (auth.user) return <Navigate to={next} replace />
   const seconds = Math.max(0, Math.ceil((until - now) / 1000))
   async function submit(event: FormEvent) {
@@ -112,107 +127,222 @@ function AuthForm() {
     }
   }
   return (
-    <div className={cx('gp-auth')}>
-      <section className={cx('gp-auth-brand')}>
-        <Link to="/hot" className={cx('gp-brand')}>
-          <img src="/favicon.svg" alt="" width={36} height={36} /> GoPulse
-        </Link>
-        <h1>
-          让想法相遇。
-          <br />
-          与关注的人保持连接。
-        </h1>
-        <p>记录此刻，分享日常。</p>
-        <svg viewBox="0 0 500 160" aria-hidden="true">
-          <path d="M0 80h120l35-65 60 130 48-95 28 30h209" />
-        </svg>
-        <Link to="/hot">先逛逛热榜 →</Link>
-      </section>
-      <section className={cx('gp-auth-form')}>
-        <form onSubmit={submit}>
-          <p className={cx('gp-eyebrow')}>欢迎来到 GoPulse</p>
-          <h1 tabIndex={-1}>{register ? '创建账号' : '登录'}</h1>
-          {location.state?.registered && (
-            <p role="status">注册成功，请登录。</p>
-          )}
-          <label htmlFor="username">用户名</label>
-          <input
-            id="username"
-            autoComplete="username"
-            value={username}
-            onChange={(event) => setUsername(event.target.value)}
-            aria-describedby="username-hint username-error"
-            aria-invalid={!!errors.username}
-          />
-          <small id="username-hint">仅支持小写字母、数字和下划线。</small>
-          <p id="username-error" className={cx('gp-field-error')}>
-            {errors.username}
-          </p>
-          <label htmlFor="password">密码</label>
-          <div className={cx('gp-password')}>
-            <input
-              id="password"
-              type={show ? 'text' : 'password'}
-              autoComplete={register ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              aria-describedby="password-error password-hint"
-              aria-invalid={!!errors.password}
-            />
-            <button type="button" onClick={() => setShow(!show)}>
-              {show ? '隐藏密码' : '显示密码'}
-            </button>
-          </div>
-          <small id="password-hint">
-            8～72 个 UTF-8 字节
-            {register && `，已输入 ${passwordBytes(password)} 字节`}。
-          </small>
-          <p
-            id="password-error"
-            role={errors.password ? 'alert' : undefined}
-            className={cx('gp-field-error')}
-          >
-            {errors.password}
-          </p>
-          {register && (
-            <>
-              <label htmlFor="nickname">昵称（可选）</label>
-              <input
-                id="nickname"
-                autoComplete="nickname"
-                value={nickname}
-                onChange={(event) => setNickname(event.target.value)}
-                aria-describedby="nickname-error"
-              />
-              <p id="nickname-error" className={cx('gp-field-error')}>
-                {errors.nickname}
-              </p>
-            </>
-          )}
-          {!!error && <Failure error={error} />}
-          <button
-            className={cx('gp-primary gp-wide')}
-            disabled={busy || seconds > 0}
-          >
-            {seconds
-              ? `请 ${seconds} 秒后再试`
-              : busy
-                ? '正在提交…'
-                : register
-                  ? '注册'
-                  : '登录'}
-          </button>
-          <p>
-            {register ? '已有账号？' : '还没有账号？'}
-            <Link
-              to={`${register ? '/login' : '/register'}?next=${encodeURIComponent(next)}`}
-            >
-              {register ? '去登录' : '创建账号'}
+    <div className="ui-root device-frame">
+      <IconSprite />
+      <div className="auth-view">
+        <section className="auth-art" aria-label="GoPulse 介绍">
+          <div className="auth-art-top">
+            <Link className="auth-brand" to="/hot">
+              <BrandMark />
+              <div>
+                <div className="auth-brand-name">GoPulse</div>
+                <div className="auth-brand-sub">COMMUNITY SIGNAL</div>
+              </div>
             </Link>
-          </p>
-          <Link to="/hot">先逛逛热榜</Link>
-        </form>
-      </section>
+            <div className="auth-issue">
+              PRODUCT NOTES
+              <br />
+              VOL. 01 / 轻社区
+            </div>
+          </div>
+          <div className="auth-quote-wrap">
+            <p className="auth-quote-kicker">A PLACE FOR SMALL VOICES</p>
+            <h1 className="auth-quote">
+              把想说的话，
+              <br />
+              交给<span className="auth-accent">此刻</span>。
+            </h1>
+            <p className="auth-quote-sub">
+              每一个微小的表达，都值得被认真读到。
+            </p>
+          </div>
+          <svg
+            className="auth-pulse"
+            viewBox="0 0 760 210"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              className="pulse-guide"
+              d="M0 110H760"
+              vectorEffect="non-scaling-stroke"
+            />
+            <path
+              className="pulse-faint"
+              d="M0 142 H148 L170 142 L186 100 L206 176 L228 70 L248 142 H398 L420 142 L440 108 L462 162 L482 116 L500 142 H640 L662 142 L682 52 L704 184 L726 110 L744 142 H760"
+              vectorEffect="non-scaling-stroke"
+            />
+            <path
+              className="pulse-main"
+              d="M0 146 H160 L184 146 L204 96 L226 188 L250 44 L274 146 H430 L452 146 L474 108 L496 170 L516 120 L536 146 H668 L692 146 L714 72 L736 176 L760 132"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+          <div className="auth-art-foot">
+            <span>GoPulse · 社交社区</span>
+            <span>关注 · 热榜 · 通知</span>
+          </div>
+        </section>
+
+        <section className="auth-form-panel" aria-label="账号表单">
+          <div className="auth-panel">
+            <p className="kicker">WELCOME TO GOPULSE</p>
+            <h2 className="auth-title" tabIndex={-1}>
+              {register ? '创建账号' : '欢迎回来'}
+            </h2>
+            <p className="auth-sub">
+              {register
+                ? '注册完成后，需要用新账号登录一次。'
+                : '登录后，你关注的动态、收藏和通知都会在这里继续。'}
+            </p>
+            <nav className="auth-tabs" aria-label="登录或注册">
+              <Link
+                className="auth-tab"
+                to={`/login?next=${encodeURIComponent(next)}`}
+                aria-selected={!register}
+                role="tab"
+              >
+                登录
+              </Link>
+              <Link
+                className="auth-tab"
+                to={`/register?next=${encodeURIComponent(next)}`}
+                aria-selected={register}
+                role="tab"
+              >
+                注册
+              </Link>
+            </nav>
+            <form className="auth-form" onSubmit={submit} noValidate>
+              {location.state?.registered && (
+                <p role="status">注册成功，请登录。</p>
+              )}
+              <div className="field">
+                <label className="field-label" htmlFor="username">
+                  用户名
+                </label>
+                <input
+                  className="input"
+                  id="username"
+                  autoComplete="username"
+                  placeholder={
+                    register ? '字母、数字、下划线' : 'linshen'
+                  }
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  aria-describedby="username-hint username-error"
+                  aria-invalid={!!errors.username}
+                />
+                <small id="username-hint" className="field-help">
+                  {register
+                    ? '3～32 位，只能使用小写字母、数字与下划线。'
+                    : '小写字母、数字与下划线；登录名会自动转为小写。'}
+                </small>
+                <p
+                  id="username-error"
+                  className="field-error"
+                  role={errors.username ? 'alert' : undefined}
+                >
+                  {errors.username}
+                </p>
+              </div>
+              <div className="field">
+                <div className="field-label-line">
+                  <label className="field-label" htmlFor="password">
+                    密码
+                  </label>
+                  {register && (
+                    <span className="field-counter">
+                      {passwordBytes(password)} / 72 字节
+                    </span>
+                  )}
+                </div>
+                <div className="input-wrap">
+                  <input
+                    className="input"
+                    id="password"
+                    type={show ? 'text' : 'password'}
+                    autoComplete={
+                      register ? 'new-password' : 'current-password'
+                    }
+                    placeholder={
+                      register
+                        ? '8～72 个 UTF-8 字节'
+                        : '至少 8 个字节'
+                    }
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    aria-describedby="password-hint password-error"
+                    aria-invalid={!!errors.password}
+                  />
+                  <button
+                    type="button"
+                    className="field-toggle"
+                    aria-label={show ? '隐藏密码' : '显示密码'}
+                    aria-pressed={show}
+                    onClick={() => setShow(!show)}
+                  >
+                    <Icon name={show ? 'eye-off' : 'eye'} />
+                  </button>
+                </div>
+                <small id="password-hint" className="sr-only">
+                  为 8～72 个 UTF-8 字节。
+                </small>
+                <p
+                  id="password-error"
+                  className="field-error"
+                  role={errors.password ? 'alert' : undefined}
+                >
+                  {errors.password}
+                </p>
+              </div>
+              {register && (
+                <div className="field">
+                  <label className="field-label" htmlFor="nickname">
+                    昵称（可选）
+                  </label>
+                  <input
+                    className="input"
+                    id="nickname"
+                    autoComplete="nickname"
+                    placeholder="以后还可以再改"
+                    value={nickname}
+                    onChange={(event) => setNickname(event.target.value)}
+                    aria-describedby="nickname-error"
+                  />
+                  <p id="nickname-error" className="field-error">
+                    {errors.nickname}
+                  </p>
+                </div>
+              )}
+              {!!error && <Failure error={error} />}
+              <button
+                className="auth-submit"
+                type="submit"
+                disabled={busy || seconds > 0}
+              >
+                {seconds
+                  ? `请 ${seconds} 秒后再试`
+                  : busy
+                    ? '正在提交…'
+                    : register
+                      ? '创建账号'
+                      : '登录'}
+                {!busy && !seconds && <Icon name="arrow-right" />}
+              </button>
+              {register && (
+                <p className="auth-hint">注册完成后需要使用新账号登录一次。</p>
+              )}
+            </form>
+            <div className="auth-skip">
+              <span>只想先看看？</span>
+              <Link className="link-btn" to="/hot">
+                逛逛热榜 <Icon name="arrow-right" />
+              </Link>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   )
 }

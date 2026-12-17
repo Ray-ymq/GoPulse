@@ -1,4 +1,3 @@
-import { cx } from '../styles/classes'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   Link,
@@ -93,53 +92,83 @@ function ComposeSession() {
       if (session.owns(captured)) finishSubmission()
     }
   }
+  const over = !!content && !!contentError(content, 2000)
   return (
-    <Dialog title="发布帖子" close={close}>
+    <Dialog
+      title="写一条新帖子"
+      subtitle="此刻在想什么？正文会以纯文本显示。"
+      close={close}
+      kind="compose"
+    >
       <form
         onSubmit={(event) => {
           if (unknown) event.preventDefault()
           else void publish(event)
         }}
       >
-        <label htmlFor="post-content">分享此刻的想法</label>
-        <textarea
-          id="post-content"
-          autoFocus
-          value={content}
-          disabled={busy}
-          onChange={(event) => {
-            setContent(event.target.value)
-            event.target.style.height = 'auto'
-            event.target.style.height = `${event.target.scrollHeight}px`
-          }}
-          aria-describedby="post-length"
-        />
-        <p id="post-length">
-          {codepoints(content.trim())} / 2000
-          {content &&
-            contentError(content, 2000) &&
-            ` · ${contentError(content, 2000)}`}
-        </p>
+        <label className="sr-only" htmlFor="post-content">
+          分享此刻的想法
+        </label>
+        <div className="compose-box">
+          <textarea
+            className="compose-textarea"
+            id="post-content"
+            placeholder="分享此刻的想法……"
+            autoFocus
+            value={content}
+            disabled={busy}
+            onChange={(event) => {
+              setContent(event.target.value)
+              event.target.style.height = 'auto'
+              event.target.style.height = `${event.target.scrollHeight}px`
+            }}
+            aria-describedby="post-length"
+          />
+          <div className="compose-box-foot">
+            <p
+              id="post-length"
+              className={`char-count${over ? ' is-over' : ''}`}
+            >
+              {codepoints(content.trim())} / 2000
+              {over && ` · ${contentError(content, 2000)}`}
+            </p>
+          </div>
+        </div>
         {!!error && <Failure error={error} />}
         {unknown ? (
-          <div role="alert">
+          <div role="alert" className="warning-box">
             <p>帖子可能已经发布，请先确认再重试。</p>
-            <Link to="/settings/profile">先到我的帖子确认</Link>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void publish()}
-            >
-              确认未发布，重新提交
-            </button>
+            <div className="modal-actions">
+              <Link className="btn btn--quiet" to="/settings/profile">
+                先到我的帖子确认
+              </Link>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={busy}
+                onClick={() => void publish()}
+              >
+                确认未发布，重新提交
+              </button>
+            </div>
           </div>
         ) : (
-          <button
-            className={cx('gp-primary')}
-            disabled={busy || !!contentError(content, 2000)}
-          >
-            {busy ? '正在发布…' : '发帖'}
-          </button>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn--quiet"
+              onClick={close}
+              disabled={busy}
+            >
+              取消
+            </button>
+            <button
+              className="btn btn--primary"
+              disabled={busy || over}
+            >
+              {busy ? '正在发布…' : '发帖'}
+            </button>
+          </div>
         )}
       </form>
     </Dialog>

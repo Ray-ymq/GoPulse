@@ -1,5 +1,4 @@
-import { cx } from '../styles/classes'
-/* eslint-disable react/only-export-components -- 路由或 Context 模块同时导出配套接口。 */
+/* eslint-disable react/only-export-components -- Context 模块同时导出配套接口。 */
 import { session } from '../auth/session'
 import {
   createContext,
@@ -28,7 +27,11 @@ export function Feedback({ children }: { children: ReactNode }) {
   return (
     <Context.Provider value={setMessage}>
       {children}
-      <div role="status" className={cx(message ? 'gp-toast' : undefined)}>
+      <div
+        role="status"
+        aria-live="polite"
+        className={`app-toast${message ? ' is-visible' : ''}`}
+      >
         {message}
       </div>
     </Context.Provider>
