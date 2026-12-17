@@ -55,7 +55,7 @@ npm run preview
 - 发帖和评论遇到网络失败、超时或任意 `5xx` 时保留输入，要求用户先核对结果，再明确选择重新提交。不会自动重试。
 - 登录失效时，正文草稿按用户 ID 写入 `sessionStorage` 的 `gopulse.drafts.v1`；成功提交、主动退出或切换用户后清理相应草稿。
 - 用户正文只通过 React 文本节点显示。禁止 `dangerouslySetInnerHTML`，不解析 Markdown 或 HTML。
-- 社区样式使用 CSS Modules 隔离，颜色从 `src/styles/tokens.css` 读取；现有开发页保留独立样式。
+- 社区与开发页面都按 `plan/GoPulse-前端视觉预览.html` 的云白蓝主题重做，样式集中在 `src/styles/community.css`，通过 `.ui-root` 作用域隔离；`src/styles.css` 只保留全局基础重置，图标使用 `components/Icon.tsx` 中的 SVG sprite。
 
 ## 目录
 
@@ -64,11 +64,11 @@ src/
 ├── api/          # HTTP、错误分类与接口类型
 ├── app/          # QueryClient、反馈与错误边界
 ├── auth/         # 会话存储、校验与路由守卫
-├── components/   # 帖子卡片、壳层与基础组件
+├── components/   # 图标 sprite、帖子卡片、互动操作、壳层与基础组件
 ├── features/     # 游标查询、缓存修补、草稿、发帖与未读轮询
 ├── lib/          # 校验、格式化与站内跳转
 ├── pages/        # 页面与表单
-├── styles/       # 社区颜色变量与样式
+├── styles/       # 云白蓝社区与开发页面样式（.ui-root 作用域）
 └── test/         # MSW 与组件测试
 ```
 
