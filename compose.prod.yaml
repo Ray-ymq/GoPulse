@@ -1,0 +1,178 @@
+# GoPulse 生产环境容器编排
+# 使用前：cp .env.example .env 并修改其中的密钥；.env 不提交到仓库。
+# 启动：docker compose -f compose.prod.yaml up -d --build
+name: gopulse-prod
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GOPULSE_MYSQL_ROOT_PASSWORD:?set GOPULSE_MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${GOPULSE_MYSQL_DATABASE:?set GOPULSE_MYSQL_DATABASE in .env}
+      MYSQL_USER: ${GOPULSE_MYSQL_USER:?set GOPULSE_MYSQL_USER in .env}
+      MYSQL_PASSWORD: ${GOPULSE_MYSQL_PASSWORD:?set GOPULSE_MYSQL_PASSWORD in .env}
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --max-connections=500
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    logging: *default-logging
+
+  redis:
+    image: redis:8.2-alpine
+    restart: unless-stopped
+    environment:
+      GOPULSE_REDIS_PASSWORD: ${GOPULSE_REDIS_PASSWORD:?set GOPULSE_REDIS_PASSWORD in .env}
+      TZ: UTC
+    command:
+      - sh
+      - -c
+      - exec /usr/local/bin/docker-entrypoint.sh redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction --requirepass "$$GOPULSE_REDIS_PASSWORD"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$GOPULSE_REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    restart: unless-stopped
+    hostname: gopulse-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${GOPULSE_RABBITMQ_USER:?set GOPULSE_RABBITMQ_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${GOPULSE_RABBITMQ_PASSWORD:?set GOPULSE_RABBITMQ_PASSWORD in .env}
+      RABBITMQ_DEFAULT_VHOST: ${GOPULSE_RABBITMQ_VHOST:?set GOPULSE_RABBITMQ_VHOST in .env}
+      TZ: UTC
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    logging: *default-logging
+
+  # 一次性迁移任务：成功退出后 server 才会启动。
+  migrate:
+    image: gopulse-server:prod
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["/usr/local/bin/gopulse-migrate", "-action", "up"]
+    restart: "no"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      GOPULSE_APP_ENV: production
+      GOPULSE_MYSQL_HOST: mysql
+      GOPULSE_MYSQL_PORT: "3306"
+      GOPULSE_MYSQL_USER: ${GOPULSE_MYSQL_USER:?set GOPULSE_MYSQL_USER in .env}
+      GOPULSE_MYSQL_PASSWORD: ${GOPULSE_MYSQL_PASSWORD:?set GOPULSE_MYSQL_PASSWORD in .env}
+      GOPULSE_MYSQL_DATABASE: ${GOPULSE_MYSQL_DATABASE:?set GOPULSE_MYSQL_DATABASE in .env}
+    logging: *default-logging
+
+  server:
+    image: gopulse-server:prod
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      TZ: UTC
+      GOPULSE_APP_ENV: production
+      GOPULSE_APP_PORT: "8080"
+      # 唯一入口是 web 容器，后端只信任该固定地址转发的 X-Forwarded-* 头。
+      GOPULSE_APP_TRUSTED_PROXIES: ${GOPULSE_APP_TRUSTED_PROXIES:-172.30.0.10}
+      GOPULSE_LOG_LEVEL: info
+      GOPULSE_LOG_FORMAT: json
+      GOPULSE_MYSQL_HOST: mysql
+      GOPULSE_MYSQL_PORT: "3306"
+      GOPULSE_MYSQL_USER: ${GOPULSE_MYSQL_USER:?set GOPULSE_MYSQL_USER in .env}
+      GOPULSE_MYSQL_PASSWORD: ${GOPULSE_MYSQL_PASSWORD:?set GOPULSE_MYSQL_PASSWORD in .env}
+      GOPULSE_MYSQL_DATABASE: ${GOPULSE_MYSQL_DATABASE:?set GOPULSE_MYSQL_DATABASE in .env}
+      GOPULSE_REDIS_ADDR: redis:6379
+      GOPULSE_REDIS_PASSWORD: ${GOPULSE_REDIS_PASSWORD:?set GOPULSE_REDIS_PASSWORD in .env}
+      GOPULSE_RABBITMQ_URL: ${GOPULSE_RABBITMQ_URL:?set GOPULSE_RABBITMQ_URL in .env}
+      GOPULSE_SNOWFLAKE_NODE_ID: ${GOPULSE_SNOWFLAKE_NODE_ID:-1}
+      GOPULSE_AUTH_JWT_SECRET: ${GOPULSE_AUTH_JWT_SECRET:?set GOPULSE_AUTH_JWT_SECRET in .env}
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    logging: *default-logging
+
+  web:
+    image: gopulse-web:prod
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${GOPULSE_WEB_PORT:-80}:80"
+    networks:
+      default:
+        # 固定地址与 server 的 GOPULSE_APP_TRUSTED_PROXIES 默认值对应；
+        # 修改网络或地址时需同步调整可信代理配置。
+        ipv4_address: 172.30.0.10
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging: *default-logging
+
+networks:
+  default:
+    name: gopulse-prod
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  mysql-data:
+    name: gopulse-prod-mysql-data
+  redis-data:
+    name: gopulse-prod-redis-data
+  rabbitmq-data:
+    name: gopulse-prod-rabbitmq-data
