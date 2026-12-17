@@ -42,7 +42,13 @@ export function patchPost(id: string, patch: Partial<Post>) {
   )
   for (const query of queryClient.getQueryCache().getAll()) {
     const key = query.queryKey
-    if (key[0] !== 'user-posts' && !(key[0] === 'session' && key[2] === 'feed'))
+    if (
+      key[0] !== 'user-posts' &&
+      !(
+        key[0] === 'session' &&
+        (key[2] === 'feed' || key[2] === 'likes' || key[2] === 'collects')
+      )
+    )
       continue
     queryClient.setQueryData<InfiniteData<Page<Post>>>(key, (old) =>
       old

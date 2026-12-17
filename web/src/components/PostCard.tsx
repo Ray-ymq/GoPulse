@@ -64,15 +64,17 @@ export function PostCard({
         </span>
       )}
       <header>
-        <Avatar user={post.author} />
-        <div>
-          <strong>{post.author.nickname}</strong>
-          <span className={cx('gp-meta')}> @{post.author.username}</span>
-          <br />
-          <time title={exactTime(post.created_at)} dateTime={post.created_at}>
-            {time(post.created_at)}
-          </time>
-        </div>
+        <Link className={cx('gp-author')} to={`/users/${post.author.id}`}>
+          <Avatar user={post.author} />
+          <span className={cx('gp-author-text')}>
+            <strong>{post.author.nickname}</strong>
+            <span className={cx('gp-meta')}> @{post.author.username}</span>
+            <br />
+            <time title={exactTime(post.created_at)} dateTime={post.created_at}>
+              {time(post.created_at)}
+            </time>
+          </span>
+        </Link>
       </header>
       {full ? (
         <p className={cx('gp-content')}>{post.content}</p>
@@ -168,6 +170,14 @@ function SessionActions({ post }: { post: Post }) {
           ? { like_count: result.like_count! }
           : { collect_count: result.collect_count! },
       )
+      // 我赞过 / 我收藏列表按关系维护，写入成功后重新读取缓存中的列表。
+      void queryClient.invalidateQueries({
+        queryKey: sessionKey(
+          captured.epoch,
+          kind === 'like' ? 'likes' : 'collects',
+        ),
+        exact: true,
+      })
     } catch (failure) {
       if (!session.owns(captured) || failure instanceof StaleSessionError)
         return

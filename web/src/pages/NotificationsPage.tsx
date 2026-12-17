@@ -168,6 +168,16 @@ export default function NotificationsPage() {
               </div>
             </header>
             <div className={cx('gp-actions')}>
+              {item.type === 3 && (
+                <Link
+                  to={`/users/${item.actor.id}`}
+                  onClick={() => {
+                    if (!item.is_read) void read(item.id)
+                  }}
+                >
+                  查看主页 →
+                </Link>
+              )}
               {item.post_id && (
                 <Link
                   to={`/posts/${item.post_id}${item.comment_id ? `#comment-${item.comment_id}` : ''}`}

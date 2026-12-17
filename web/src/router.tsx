@@ -19,6 +19,9 @@ const FeedPage = lazy(() => import('./pages/FeedPage'))
 const HotPage = lazy(() => import('./pages/HotPage'))
 const PostPage = lazy(() => import('./pages/PostPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+const UserPage = lazy(() => import('./pages/UserPage'))
+const LikesPage = lazy(() => import('./pages/LikesPage'))
+const CollectsPage = lazy(() => import('./pages/CollectsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
 const HomePage = lazy(() =>
   import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
@@ -40,11 +43,13 @@ function Root() {
       '/feed': '关注',
       '/hot': '热榜',
       '/notifications': '通知',
+      '/me/likes': '我赞过',
+      '/me/collects': '我收藏',
       '/settings/profile': '资料',
       '/status': '服务状态',
       '/about': '关于',
     }
-    document.title = `${titles[location.pathname] ?? (location.pathname.startsWith('/posts/') ? '帖子详情' : '页面不存在')} · GoPulse`
+    document.title = `${titles[location.pathname] ?? (location.pathname.startsWith('/posts/') ? '帖子详情' : location.pathname.startsWith('/users/') ? '用户主页' : '页面不存在')} · GoPulse`
     let focused = false
     const focusHeading = () => {
       const heading = document.querySelector<HTMLElement>(
@@ -93,10 +98,13 @@ export const router = createBrowserRouter([
           { index: true, element: <Index /> },
           { path: 'hot', element: <HotPage /> },
           { path: 'posts/:postId', element: <PostPage /> },
+          { path: 'users/:userId', element: <UserPage /> },
           {
             element: <RequireAuth />,
             children: [
               { path: 'feed', element: <FeedPage /> },
+              { path: 'me/likes', element: <LikesPage /> },
+              { path: 'me/collects', element: <CollectsPage /> },
               { path: 'settings/profile', element: <ProfilePage /> },
               { path: 'notifications', element: <NotificationsPage /> },
             ],

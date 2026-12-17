@@ -163,6 +163,11 @@ function Profile({ user }: { user: User }) {
           </button>
         </form>
       </section>
+      <nav className={cx('gp-card gp-profile-links')} aria-label="我的内容">
+        <Link to={`/users/${user.id}`}>我的主页 →</Link>
+        <Link to="/me/likes">我赞过 →</Link>
+        <Link to="/me/collects">我收藏 →</Link>
+      </nav>
       <div className={cx('gp-page-heading')}>
         <h2>我的帖子</h2>
         <button

@@ -51,8 +51,10 @@ export default function FeedPage() {
       )}
       {!query.isPending && !query.isError && !items.length && (
         <div className={cx('gp-card gp-empty')}>
-          <p>你的关注流还是空的。可以稍后刷新，或去热榜看看。</p>
-          <Link to="/hot">浏览热榜</Link>
+          <p>
+            你的关注流还是空的。去热榜找到想关注的作者，关注后他们的帖子会出现在这里。
+          </p>
+          <Link to="/hot">去热榜看看</Link>
         </div>
       )}
       {items.map((post) => (

@@ -193,14 +193,16 @@ function Comments({
       className={cx('gp-comment')}
     >
       <header>
-        <Avatar user={comment.author} />
-        <div>
-          <strong>{comment.author.nickname}</strong>
-          <br />
-          <time title={exactTime(comment.created_at)}>
-            {time(comment.created_at)}
-          </time>
-        </div>
+        <Link className={cx('gp-author')} to={`/users/${comment.author.id}`}>
+          <Avatar user={comment.author} />
+          <div>
+            <strong>{comment.author.nickname}</strong>
+            <br />
+            <time title={exactTime(comment.created_at)}>
+              {time(comment.created_at)}
+            </time>
+          </div>
+        </Link>
       </header>
       <p className={cx('gp-content')}>{comment.content}</p>
     </article>

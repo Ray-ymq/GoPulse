@@ -203,6 +203,23 @@ body:has(.gp-auth)::before {
 .gp-card header p {
   margin-bottom: 0;
 }
+.gp-author {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: inherit !important;
+}
+.gp-author:hover {
+  text-decoration: none !important;
+}
+.gp-author:hover strong {
+  text-decoration: underline;
+}
+.gp-author-text {
+  display: block;
+  min-width: 0;
+}
 .gp-avatar {
   display: inline-grid;
   place-items: center;
@@ -283,6 +300,24 @@ body:has(.gp-auth)::before {
   text-align: center;
   color: var(--gp-muted);
   padding: 32px 24px;
+}
+.gp-profile-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  color: var(--gp-muted);
+  margin-bottom: 0;
+}
+.gp-profile-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.gp-follow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
 }
 .gp-wide,
 .gp-load {

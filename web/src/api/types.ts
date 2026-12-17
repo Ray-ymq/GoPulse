@@ -9,6 +9,14 @@ export interface User extends Author {
   created_at: string
   updated_at: string
 }
+export interface PublicUser extends User {
+  post_count: number
+  following_count: number
+  follower_count: number
+}
+export interface FollowState {
+  following: boolean
+}
 export interface Login {
   access_token: string
   expires_in: number
