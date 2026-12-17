@@ -266,7 +266,8 @@ git config commit.template .gitmessage
 
 ### 与 CI 的配合
 
-- 在 CI 中对 PR 的每个提交执行 `npx commitlint --from <base> --to HEAD`；
+- GitHub Actions 的 `Commit messages` 任务在 PR 事件中检出完整历史，安装根目录依赖后执行 `npm run commitlint -- --from "$BASE_SHA" --to "$HEAD_SHA"`，校验 base 到 PR head 之间的新增提交；真实 merge commit 按 commitlint 默认规则忽略。
+- push 到长期分支不重复做提交信息检查；长期分支直接推送时仍需自行保证规范，或后续扩展为检查 push 的 `before..after` 范围。
 - 规范化的 type 可直接用于 `git-cliff` / `goreleaser changelog` 生成发布说明。
 
 ## 10. 速查表
