@@ -136,7 +136,7 @@ func TestWriteRoutesRejectDisabledAccount(t *testing.T) {
 	disabledID := insertUser(t, db, 1)
 	targetID := insertUser(t, db, 0)
 
-	token, err := signer.Issue(disabledID)
+	token, err := signer.Issue(disabledID, 0)
 	if err != nil {
 		t.Fatalf("签发 Token 失败: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestWriteRoutesRejectMissingSession(t *testing.T) {
 	activeID := insertUser(t, db, 0)
 	targetID := insertUser(t, db, 0)
 
-	token, err := signer.Issue(activeID)
+	token, err := signer.Issue(activeID, 0)
 	if err != nil {
 		t.Fatalf("签发 Token 失败: %v", err)
 	}

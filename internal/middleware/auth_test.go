@@ -33,14 +33,15 @@ func newRedisClient(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 
 // fakeAccounts 是 AccountLookup 的测试替身。
 type fakeAccounts struct {
-	status user.Status
-	err    error
-	called int
+	status  user.Status
+	version uint64
+	err     error
+	called  int
 }
 
-func (f *fakeAccounts) AccountStatus(context.Context, int64) (user.Status, error) {
+func (f *fakeAccounts) AccountState(context.Context, int64) (user.AccountState, error) {
 	f.called++
-	return f.status, f.err
+	return user.AccountState{Status: f.status, AuthVersion: f.version}, f.err
 }
 
 // authEngine 组装一个使用鉴权中间件的引擎，处理器返回调用者身份。
@@ -93,7 +94,7 @@ func TestAuthenticateRejectsBadAuthorizationHeader(t *testing.T) {
 
 func TestAuthenticateRejectsTamperedToken(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -115,7 +116,7 @@ func TestAuthenticateRejectsTamperedToken(t *testing.T) {
 
 func TestAuthenticateRequiresSession(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -140,7 +141,7 @@ func TestAuthenticateRequiresSession(t *testing.T) {
 
 func TestAuthenticatePassesWithSession(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -177,7 +178,7 @@ func TestAuthenticatePassesWithSession(t *testing.T) {
 
 func TestAuthenticateRejectsDisabledAccount(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -203,7 +204,7 @@ func TestAuthenticateRejectsDisabledAccount(t *testing.T) {
 
 func TestAuthenticateRejectsMissingAccount(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -229,7 +230,7 @@ func TestAuthenticateRejectsMissingAccount(t *testing.T) {
 
 func TestAuthenticateReportsUnavailableDependencies(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -276,7 +277,7 @@ func TestAuthenticateReportsUnavailableDependencies(t *testing.T) {
 
 func TestRequireTokenOnlyChecksJWT(t *testing.T) {
 	signer := newSigner()
-	token, err := signer.Issue(5)
+	token, err := signer.Issue(5, 0)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -308,5 +309,29 @@ func TestRequireTokenOnlyChecksJWT(t *testing.T) {
 	engine.ServeHTTP(recorder, req)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("无效 Token 状态码 = %d, want 401", recorder.Code)
+	}
+}
+
+func TestAuthenticateRejectsVersionMismatch(t *testing.T) {
+	signer := newSigner()
+	token, err := signer.Issue(5, 2)
+	if err != nil {
+		t.Fatalf("签发失败: %v", err)
+	}
+	_, client := newRedisClient(t)
+	sessions := auth.NewSessionStore(client)
+	if err := sessions.Create(context.Background(), 5, token.JTI, token.ExpiresAt); err != nil {
+		t.Fatalf("写入 session 失败: %v", err)
+	}
+	engine, called := authEngine(signer, sessions, &fakeAccounts{status: user.StatusActive, version: 1})
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token.Value)
+	engine.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("状态码 = %d, want 401", recorder.Code)
+	}
+	if *called {
+		t.Fatal("版本不一致时不应执行处理器")
 	}
 }

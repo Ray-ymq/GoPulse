@@ -11,6 +11,8 @@ type Identity struct {
 	UserID int64
 	// JTI 是当前 Token 的唯一标识，用于定位对应的 session。
 	JTI string
+	// AuthVersion 是 Token 中的 ver，用于在密码重置、邮箱变更或注销后使旧 Token 失效。
+	AuthVersion uint64
 }
 
 type identityKey struct{}

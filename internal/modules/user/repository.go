@@ -14,7 +14,7 @@ import (
 const erDupEntry = 1062
 
 // userColumns 是查询账号资料时的固定列顺序。
-const userColumns = "id, username, nickname, avatar_url, bio, status, created_at, updated_at"
+const userColumns = "id, username, nickname, avatar_url, bio, status, auth_version, created_at, updated_at"
 
 // Repository 读写 users 表，全部使用参数化 SQL 并传递请求上下文。
 type Repository struct {
@@ -93,17 +93,28 @@ func (r *Repository) FindPublicByID(ctx context.Context, userID int64) (*PublicP
 	return &p, nil
 }
 
-// AccountStatus 只查询账号状态，供鉴权中间件使用。
-func (r *Repository) AccountStatus(ctx context.Context, userID int64) (Status, error) {
-	var status Status
-	err := r.db.QueryRowContext(ctx, "SELECT status FROM users WHERE id = ?", userID).Scan(&status)
+// AccountState 查询账号状态与登录态版本，供鉴权中间件使用。
+func (r *Repository) AccountState(ctx context.Context, userID int64) (AccountState, error) {
+	var state AccountState
+	err := r.db.QueryRowContext(ctx,
+		"SELECT status, auth_version FROM users WHERE id = ?", userID,
+	).Scan(&state.Status, &state.AuthVersion)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		return AccountState{}, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("查询账号状态: %w", err)
+		return AccountState{}, fmt.Errorf("查询账号状态: %w", err)
 	}
-	return status, nil
+	return state, nil
+}
+
+// AccountStatus 只查询账号状态，保留用于兼容调用方。
+func (r *Repository) AccountStatus(ctx context.Context, userID int64) (Status, error) {
+	state, err := r.AccountState(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	return state.Status, nil
 }
 
 // UpdateProfile 更新允许编辑的资料字段并返回更新后的账号。
@@ -164,7 +175,7 @@ func findUser(ctx context.Context, q queryer, userID int64) (*User, error) {
 
 // scanUser 按 userColumns 的顺序读取账号，extra 用于追加 password_hash。
 func scanUser(row *sql.Row, u *User, extra ...any) error {
-	dest := []any{&u.ID, &u.Username, &u.Nickname, &u.AvatarURL, &u.Bio, &u.Status, &u.CreatedAt, &u.UpdatedAt}
+	dest := []any{&u.ID, &u.Username, &u.Nickname, &u.AvatarURL, &u.Bio, &u.Status, &u.AuthVersion, &u.CreatedAt, &u.UpdatedAt}
 	dest = append(dest, extra...)
 
 	err := row.Scan(dest...)

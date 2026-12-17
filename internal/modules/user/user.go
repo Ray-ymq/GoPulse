@@ -15,7 +15,15 @@ const (
 	StatusActive Status = 0
 	// StatusDisabled 表示账号已被禁用。
 	StatusDisabled Status = 1
+	// StatusDeleted 表示账号已注销。
+	StatusDeleted Status = 2
 )
+
+// AccountState 是鉴权中间件所需的账号状态与登录态版本。
+type AccountState struct {
+	Status      Status
+	AuthVersion uint64
+}
 
 // User 是账号资料，不包含密码哈希，也不应出现在任何响应之外的地方。
 type User struct {
@@ -25,8 +33,10 @@ type User struct {
 	AvatarURL string
 	Bio       string
 	Status    Status
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// AuthVersion 是登录态版本，不对外暴露。
+	AuthVersion uint64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // PublicProfile 是公开用户主页展示的资料与统计。

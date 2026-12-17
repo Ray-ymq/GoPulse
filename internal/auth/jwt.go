@@ -45,8 +45,14 @@ func NewSigner(cfg config.AuthConfig) *Signer {
 	}
 }
 
+// tokenClaims 在标准声明之外携带登录态版本。
+type tokenClaims struct {
+	jwt.RegisteredClaims
+	Ver string `json:"ver"`
+}
+
 // Issue 为用户签发新 Token。每次签发都生成新的 jti，同一用户可同时保留多个 session。
-func (s *Signer) Issue(userID int64) (Token, error) {
+func (s *Signer) Issue(userID int64, authVersion uint64) (Token, error) {
 	issuedAt := s.now().UTC().Truncate(time.Second)
 	expiresAt := issuedAt.Add(s.ttl).Truncate(time.Second)
 	if !expiresAt.After(issuedAt) {
@@ -58,12 +64,15 @@ func (s *Signer) Issue(userID int64) (Token, error) {
 		return Token{}, err
 	}
 
-	claims := jwt.RegisteredClaims{
-		Issuer:    s.issuer,
-		Subject:   strconv.FormatInt(userID, 10),
-		ID:        jti,
-		IssuedAt:  jwt.NewNumericDate(issuedAt),
-		ExpiresAt: jwt.NewNumericDate(expiresAt),
+	claims := tokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    s.issuer,
+			Subject:   strconv.FormatInt(userID, 10),
+			ID:        jti,
+			IssuedAt:  jwt.NewNumericDate(issuedAt),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
+		},
+		Ver: strconv.FormatUint(authVersion, 10),
 	}
 	value, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.secret)
 	if err != nil {
@@ -80,7 +89,7 @@ func (s *Signer) Verify(value string) (Identity, error) {
 		return Identity{}, fmt.Errorf("%w: token 为空", ErrInvalidToken)
 	}
 
-	claims := &jwt.RegisteredClaims{}
+	claims := &tokenClaims{}
 	_, err := jwt.ParseWithClaims(value, claims, func(*jwt.Token) (any, error) {
 		return s.secret, nil
 	},
@@ -105,6 +114,13 @@ func (s *Signer) Verify(value string) (Identity, error) {
 	if claims.ID == "" {
 		return Identity{}, fmt.Errorf("%w: 缺少 jti", ErrInvalidToken)
 	}
+	if claims.Ver == "" {
+		return Identity{}, fmt.Errorf("%w: 缺少 ver", ErrInvalidToken)
+	}
+	authVersion, err := strconv.ParseUint(claims.Ver, 10, 64)
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: ver 不是有效的版本号", ErrInvalidToken)
+	}
 	if claims.IssuedAt == nil || claims.ExpiresAt == nil {
 		return Identity{}, fmt.Errorf("%w: 缺少 iat 或 exp", ErrInvalidToken)
 	}
@@ -118,7 +134,7 @@ func (s *Signer) Verify(value string) (Identity, error) {
 		return Identity{}, fmt.Errorf("%w: token 已过期", ErrInvalidToken)
 	}
 
-	return Identity{UserID: userID, JTI: claims.ID}, nil
+	return Identity{UserID: userID, JTI: claims.ID, AuthVersion: authVersion}, nil
 }
 
 func newJTI() (string, error) {

@@ -147,10 +147,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		return nil, ErrInvalidCredentials
 	}
 	if u.Status != StatusActive {
+		if u.Status == StatusDeleted {
+			return nil, ErrInvalidCredentials
+		}
 		return nil, ErrAccountDisabled
 	}
 
-	token, err := s.signer.Issue(u.ID)
+	token, err := s.signer.Issue(u.ID, u.AuthVersion)
 	if err != nil {
 		return nil, fmt.Errorf("签发 token: %w", err)
 	}
