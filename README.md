@@ -8,14 +8,14 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 |---|---|
 | 账号与资料 | 注册、登录、退出，修改昵称、头像地址和简介 |
 | 帖子 | 发布纯文本帖子，查看详情、最新帖子和指定用户的帖子 |
-| 互动 | 点赞、收藏、一级评论，查询我赞过和我收藏的帖子 |
-| 关注流（Feed） | 关注、取关，按发布时间浏览当前关注用户的帖子 |
+| 用户主页 | 查看公开资料、帖子数、关注数和粉丝数，浏览指定用户的帖子 |
+| 关系 | 关注、取关，查询当前用户的关注状态 |
+| 互动 | 点赞、收藏、一级评论，通过“我赞过”“我收藏”查询帖子 |
+| 关注流（Feed） | 按发布时间浏览当前关注用户的帖子 |
 | 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
 | 通知 | 接收点赞、评论和关注通知，查看未读数，标记单条或全部已读 |
 
-Web 前端提供注册登录、发帖、热榜、关注流、帖子详情与互动、通知和资料编辑页面。游客可以浏览热榜、帖子详情和评论；发帖与互动需要登录。
-
-后端还提供关注、取关，以及“我赞过”“我收藏”的列表查询接口。前端暂未提供这些功能的入口，后端也没有关注状态读取接口。账号注册后仍需登录；新账号尚未关注其他用户时，关注流为空。
+Web 前端提供注册登录、发帖、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
 
 ## 本地运行
 
@@ -70,16 +70,16 @@ make web-dev
 
 | 模块 | 主要接口（省略 `/api/v1`） |
 |---|---|
-| 账号与资料 | `POST /auth/register`、`POST /auth/login`、`POST /auth/logout`、`GET /users/me`、`PATCH /users/me` |
+| 账号与资料 | `POST /auth/register`、`POST /auth/login`、`POST /auth/logout`、`GET /users/me`、`PATCH /users/me`、`GET /users/{userId}` |
 | 帖子 | `POST /posts`、`GET /posts`、`GET /posts/{postId}`、`GET /users/{userId}/posts` |
-| 关注 | `PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow` |
+| 关系 | `GET /users/{userId}/follow`、`PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow` |
 | 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
 | 评论 | `POST /posts/{postId}/comments`、`GET /posts/{postId}/comments` |
 | 互动查询 | `GET /posts/{postId}/interaction`、`GET /users/me/likes`、`GET /users/me/collects` |
 | 内容流 | `GET /feed`、`GET /hot` |
 | 通知 | `GET /notifications`、`GET /notifications/unread-count`、`POST /notifications/{notificationId}/read`、`POST /notifications/read-all` |
 
-注册、登录、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
+注册、登录、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
 
 ### 注册、登录与发帖
 
@@ -114,7 +114,10 @@ curl -fsS "$API/posts/$POST_ID"
 
 ```bash
 OTHER_USER_ID='<另一位用户的 ID>'
+curl -fsS "$API/users/$OTHER_USER_ID" | jq '.data | {nickname, post_count, following_count, follower_count}'
 curl -fsS -X PUT "$API/users/$OTHER_USER_ID/follow" \
+  -H "Authorization: Bearer $TOKEN"
+curl -fsS "$API/users/$OTHER_USER_ID/follow" \
   -H "Authorization: Bearer $TOKEN"
 curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 ```
@@ -138,7 +141,7 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 - 帖子按 ID 倒序，评论按 ID 正序，“我赞过”和“我收藏”按关系 ID 倒序，关注流按发布时间与帖子 ID 倒序。分页不是快照；刷新评论时，必须从第一页沿 `next_cursor` 读到 `null`，并按评论 ID 合并，才能补齐晚提交的较小 ID。
 - 帖子和评论按纯文本处理，不解析 Markdown 或 HTML。正文去除首尾空白后，帖子长度为 1～2000 个 Unicode 码点，评论长度为 1～1000 个码点，均不能包含 NUL。
 - 关注、取关、点赞、取消点赞、收藏和取消收藏均为幂等操作。发帖和评论不幂等；发生网络错误、超时或 `503` 时，提交结果可能未知，应先核对结果再重试。
-- 关注自己返回 `400`；关注不存在或已禁用的用户返回 `404`。取关不校验目标账号状态。只能读取和标记自己的通知，访问其他用户的通知返回 `404`。
+- 关注自己返回 `400`；关注或查询关注状态时目标不存在或已禁用返回 `404`。取关不校验目标账号状态。只能读取和标记自己的通知，访问其他用户的通知返回 `404`。
 - 默认登录态有效期为 24 小时，不自动续期。退出会撤销当前 Token；Redis 登录态丢失后，即使 JWT 尚未过期，也需要重新登录。
 - 注册和登录受限流保护。默认每个 1 分钟窗口内，同一 IP 最多通过 5 次注册、30 次登录，同一用户名最多通过 10 次登录；超限返回 `429` 和 `Retry-After`。
 - 默认发帖请求体上限为 32 KiB；注册、登录、编辑资料和评论为 16 KiB，超限返回 `413`。发帖、编辑资料和评论会先检查请求体大小，再执行鉴权。
