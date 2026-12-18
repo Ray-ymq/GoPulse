@@ -44,6 +44,17 @@ const (
 	MaxFeedPageLimit = 100
 	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
 	MaxHotPageLimit = 100
+	// MaxMediaImagesPerPost 是单帖图片数量的硬上限，与 post_images.position 的约定一致。
+	MaxMediaImagesPerPost = 9
+	// MaxMediaFileBytes 是单张上传文件的硬上限，避免单请求占用过多内存。
+	MaxMediaFileBytes = 20 << 20
+	// MaxMediaEdge 是处理后的最长边上限。
+	MaxMediaEdge = 4096
+	// MaxMediaDecodeConcurrency 是同时解码/编码图片数的硬上限。
+	MaxMediaDecodeConcurrency = 16
+	// MaxMediaSourcePixels 与 MaxMediaSourceDimension 限制原图解码前的尺寸。
+	MaxMediaSourcePixels    = 100_000_000
+	MaxMediaSourceDimension = 32768
 	// MaxHotScoreWeight 限制权重，避免与 INT UNSIGNED 计数相乘、求和时溢出。
 	MaxHotScoreWeight = 1e6
 	// MinHotScoreSmoothingHours 与 MaxHotScoreSmoothingHours 限制帖龄平滑项（小时）。
@@ -70,6 +81,7 @@ type Config struct {
 	Snowflake    SnowflakeConfig    `mapstructure:"snowflake"`
 	Auth         AuthConfig         `mapstructure:"auth"`
 	Post         PostConfig         `mapstructure:"post"`
+	Media        MediaConfig        `mapstructure:"media"`
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
 	Hot          HotConfig          `mapstructure:"hot"`
 	Relay        RelayConfig        `mapstructure:"relay"`
@@ -196,6 +208,35 @@ type PostConfig struct {
 	// MaxBodyBytes 是发帖请求体的字节上限，只用于 POST /posts。
 	MaxBodyBytes int64          `mapstructure:"max_body_bytes"`
 	Page         PostPageConfig `mapstructure:"page"`
+}
+
+// MediaConfig 是帖子图片上传、处理与清理的参数。
+type MediaConfig struct {
+	Root               string             `mapstructure:"root"`
+	MaxFileBytes       int64              `mapstructure:"max_file_bytes"`
+	MaxImagesPerPost   int                `mapstructure:"max_images_per_post"`
+	MaxSourcePixels    int64              `mapstructure:"max_source_pixels"`
+	MaxSourceDimension int                `mapstructure:"max_source_dimension"`
+	MaxEdge            int                `mapstructure:"max_edge"`
+	JPEGQuality        int                `mapstructure:"jpeg_quality"`
+	DecodeConcurrency  int                `mapstructure:"decode_concurrency"`
+	DraftTTL           time.Duration      `mapstructure:"draft_ttl"`
+	UploadTimeout      time.Duration      `mapstructure:"upload_timeout"`
+	Upload             MediaUploadConfig  `mapstructure:"upload"`
+	Cleanup            MediaCleanupConfig `mapstructure:"cleanup"`
+}
+
+// MediaUploadConfig 是图片上传的固定窗口限流参数。
+type MediaUploadConfig struct {
+	Window    time.Duration `mapstructure:"window"`
+	IPLimit   int           `mapstructure:"ip_limit"`
+	UserLimit int           `mapstructure:"user_limit"`
+}
+
+// MediaCleanupConfig 是图片文件清理 worker 的参数。
+type MediaCleanupConfig struct {
+	Interval  time.Duration `mapstructure:"interval"`
+	BatchSize int           `mapstructure:"batch_size"`
 }
 
 // PostPageConfig 是帖子列表的游标分页参数。
@@ -551,6 +592,46 @@ func (c *Config) Validate() error {
 	}
 	if c.Post.Page.MaxLimit > MaxPostPageLimit {
 		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
+	}
+
+	// 媒体参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if strings.TrimSpace(c.Media.Root) == "" {
+		add("media.root 不能为空")
+	}
+	if c.Media.MaxFileBytes <= 0 || c.Media.MaxFileBytes > MaxMediaFileBytes {
+		add("media.max_file_bytes 必须在 1-%d 之间，当前为 %d", MaxMediaFileBytes, c.Media.MaxFileBytes)
+	}
+	if c.Media.MaxImagesPerPost < 1 || c.Media.MaxImagesPerPost > MaxMediaImagesPerPost {
+		add("media.max_images_per_post 必须在 1-%d 之间，当前为 %d", MaxMediaImagesPerPost, c.Media.MaxImagesPerPost)
+	}
+	if c.Media.MaxSourcePixels <= 0 || c.Media.MaxSourcePixels > MaxMediaSourcePixels {
+		add("media.max_source_pixels 必须在 1-%d 之间，当前为 %d", MaxMediaSourcePixels, c.Media.MaxSourcePixels)
+	}
+	if c.Media.MaxSourceDimension <= 0 || c.Media.MaxSourceDimension > MaxMediaSourceDimension {
+		add("media.max_source_dimension 必须在 1-%d 之间，当前为 %d", MaxMediaSourceDimension, c.Media.MaxSourceDimension)
+	}
+	if c.Media.MaxEdge <= 0 || c.Media.MaxEdge > MaxMediaEdge {
+		add("media.max_edge 必须在 1-%d 之间，当前为 %d", MaxMediaEdge, c.Media.MaxEdge)
+	}
+	if c.Media.JPEGQuality < 1 || c.Media.JPEGQuality > 100 {
+		add("media.jpeg_quality 必须在 1-100 之间，当前为 %d", c.Media.JPEGQuality)
+	}
+	if c.Media.DecodeConcurrency < 1 || c.Media.DecodeConcurrency > MaxMediaDecodeConcurrency {
+		add("media.decode_concurrency 必须在 1-%d 之间，当前为 %d", MaxMediaDecodeConcurrency, c.Media.DecodeConcurrency)
+	}
+	validatePositive(add, "media.draft_ttl", c.Media.DraftTTL)
+	validatePositive(add, "media.upload_timeout", c.Media.UploadTimeout)
+	if c.Media.UploadTimeout > 5*time.Minute {
+		add("media.upload_timeout 不能超过 5m，当前为 %s", c.Media.UploadTimeout)
+	}
+	if c.Media.Upload.Window < time.Second {
+		add("media.upload.window 至少为 1s，当前为 %s", c.Media.Upload.Window)
+	}
+	validatePositiveInt(add, "media.upload.ip_limit", c.Media.Upload.IPLimit)
+	validatePositiveInt(add, "media.upload.user_limit", c.Media.Upload.UserLimit)
+	validatePositive(add, "media.cleanup.interval", c.Media.Cleanup.Interval)
+	if c.Media.Cleanup.BatchSize < 1 || c.Media.Cleanup.BatchSize > 1000 {
+		add("media.cleanup.batch_size 必须在 1-1000 之间，当前为 %d", c.Media.Cleanup.BatchSize)
 	}
 
 	// 互动参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
@@ -1007,6 +1088,22 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("post.max_body_bytes", 32768)
 	v.SetDefault("post.page.default_limit", 20)
 	v.SetDefault("post.page.max_limit", 50)
+
+	v.SetDefault("media.root", "data/media")
+	v.SetDefault("media.max_file_bytes", 5<<20)
+	v.SetDefault("media.max_images_per_post", 9)
+	v.SetDefault("media.max_source_pixels", 25_000_000)
+	v.SetDefault("media.max_source_dimension", 8192)
+	v.SetDefault("media.max_edge", 2048)
+	v.SetDefault("media.jpeg_quality", 85)
+	v.SetDefault("media.decode_concurrency", 2)
+	v.SetDefault("media.draft_ttl", 24*time.Hour)
+	v.SetDefault("media.upload_timeout", 60*time.Second)
+	v.SetDefault("media.upload.window", time.Minute)
+	v.SetDefault("media.upload.ip_limit", 30)
+	v.SetDefault("media.upload.user_limit", 30)
+	v.SetDefault("media.cleanup.interval", 10*time.Minute)
+	v.SetDefault("media.cleanup.batch_size", 100)
 
 	v.SetDefault("interaction.max_body_bytes", 16384)
 	v.SetDefault("interaction.page.default_limit", 20)

@@ -113,6 +113,25 @@ post:
     default_limit: 20       # 省略 limit 时返回的条数，至少为 1
     max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100
 
+media:
+  root: data/media                 # 本地媒体目录；生产环境使用共享持久卷的绝对路径
+  max_file_bytes: 5242880          # 单张上传文件上限（5 MiB）
+  max_images_per_post: 9           # 每帖最多图片数，1-9
+  max_source_pixels: 25000000      # 原图像素上限
+  max_source_dimension: 8192       # 原图单边长度上限
+  max_edge: 2048                   # 处理后最长边，不放大
+  jpeg_quality: 85                 # JPEG 输出质量，1-100
+  decode_concurrency: 2            # 同时解码/编码的图片数，1-16
+  draft_ttl: 24h                   # 待关联图片保留时间
+  upload_timeout: 60s              # 图片上传请求的读写截止时间，不超过 5m
+  upload:
+    window: 1m                     # 上传限流窗口，至少 1s
+    ip_limit: 30                   # 每个 IP 在窗口内的上传次数
+    user_limit: 30                 # 每个用户在窗口内的上传次数
+  cleanup:
+    interval: 10m                  # 图片清理 worker 周期
+    batch_size: 100                # 单批清理图片数，1-1000
+
 interaction:
   # 发表评论请求体的字节上限（16 KiB），只用于 POST /api/v1/posts/{postId}/comments。
   # 1000 个全部用 JSON Unicode 转义的 emoji 约 12014 字节，16 KiB 可覆盖该正文。
