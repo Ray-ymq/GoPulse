@@ -1,6 +1,6 @@
 # GoPulse
 
-GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以发布文字帖子、点赞、收藏、评论，并通过关注流和热榜浏览内容。仓库包含后端 API、Web 前端、数据库迁移和本地开发环境。
+GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以发布文字或图片帖子、编辑和删除自己的帖子，并点赞、收藏、评论，通过关注流和热榜浏览内容。仓库包含后端 API、Web 前端、数据库迁移和本地开发环境。
 
 ## 功能
 
@@ -8,7 +8,7 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 |---|---|
 | 账号与资料 | 注册、密码登录、邮箱验证码登录、GitHub / Google OAuth、网页扫码登录、退出，修改昵称、头像地址和简介 |
 | 账号安全 | 绑定/更换已验证邮箱、第三方身份绑定与解绑、通过邮箱找回密码、注销账号 |
-| 帖子 | 发布纯文本帖子，查看详情、最新帖子和指定用户的帖子 |
+| 帖子 | 发布纯文本或图片帖子（每帖最多 9 张 JPEG/PNG），编辑正文和图片列表、删除本人帖子，查看详情、最新帖子和指定用户的帖子 |
 | 用户主页 | 查看公开资料、帖子数、关注数和粉丝数，浏览指定用户的帖子 |
 | 关系 | 关注、取关，查询当前用户的关注状态 |
 | 互动 | 点赞、收藏、一级评论，通过“我赞过”“我收藏”查询帖子 |
@@ -16,7 +16,7 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 | 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
 | 通知 | 接收点赞、评论和关注通知，查看未读数，标记单条或全部已读 |
 
-Web 前端提供注册登录、验证码登录、扫码登录、第三方登录、找回密码、账号安全设置、发帖、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
+Web 前端提供注册登录、验证码登录、扫码登录、第三方登录、找回密码、账号安全设置、发帖配图、帖子编辑与删除、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论、图片和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
 
 ## 本地运行
 
@@ -73,7 +73,8 @@ make web-dev
 |---|---|
 | 账号与资料 | `POST /auth/register`、`POST /auth/login`、`POST /auth/logout`、`GET /users/me`、`PATCH /users/me`、`GET /users/{userId}` |
 | 账号扩展 | `GET /auth/methods`、`POST /auth/login/code`、`POST /auth/login/code/verify`、`POST /auth/password-reset/code`、`POST /auth/password-reset`、`POST /auth/oauth/{provider}/start`、`GET /auth/oauth/{provider}/callback`、`POST /auth/oauth/exchange`、`POST /auth/oauth/{provider}/bind`、`POST /auth/qr`、`POST /auth/qr/{qrId}/scan`、`POST /auth/qr/{qrId}/confirm`、`POST /auth/qr/{qrId}/poll`、`POST /auth/qr/{qrId}/cancel`、`GET /users/me/security`、`POST /users/me/email/code`、`PUT /users/me/email`、`DELETE /users/me/identities/{provider}`、`POST /users/me/deletion/code`、`POST /users/me/deletion` |
-| 帖子 | `POST /posts`、`GET /posts`、`GET /posts/{postId}`、`GET /users/{userId}/posts` |
+| 帖子 | `POST /posts`、`GET /posts`、`GET /posts/{postId}`、`PATCH /posts/{postId}`、`DELETE /posts/{postId}`、`GET /users/{userId}/posts` |
+| 帖子图片 | `POST /images`、`GET /images/{imageId}` |
 | 关系 | `GET /users/{userId}/follow`、`PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow` |
 | 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
 | 评论 | `POST /posts/{postId}/comments`、`GET /posts/{postId}/comments` |
@@ -110,6 +111,25 @@ POST_ID=$(curl -fsS "$API/posts" \
 
 # 公开读取帖子详情
 curl -fsS "$API/posts/$POST_ID"
+
+# 上传图片（返回待关联图片 ID），再发布图片帖
+IMAGE_ID=$(curl -fsS "$API/images" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "image=@/path/to/photo.jpg" \
+  | jq -r '.data.id')
+POST_ID=$(curl -fsS "$API/posts" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"content\":\"带图片的帖子\",\"image_ids\":[\"$IMAGE_ID\"]}" \
+  | jq -r '.data.id')
+
+# 作者编辑与删除
+curl -fsS -X PATCH "$API/posts/$POST_ID" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"编辑后的正文"}'
+curl -fsS -X DELETE "$API/posts/$POST_ID" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 要在关注流中查看另一位用户的帖子，先注册另一个账号，并由该账号发帖。将其注册响应中的 `data.id` 填入下面的变量，再使用上例登录的账号执行：
@@ -141,16 +161,18 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 - ID 和游标使用字符串。客户端应原样回传 `next_cursor`，不要把 ID 转为 JavaScript `number`，也不要根据响应时间自行拼接游标。
 - 分页列表返回 `data.items` 和 `data.next_cursor`；空列表的 `items` 为 `[]`，末页游标为 `null`。默认每页 20 条、最多 50 条，可通过配置调整。热榜只接受 `limit`，不支持游标翻页。
 - 帖子按 ID 倒序，评论按 ID 正序，“我赞过”和“我收藏”按关系 ID 倒序，关注流按发布时间与帖子 ID 倒序。分页不是快照；刷新评论时，必须从第一页沿 `next_cursor` 读到 `null`，并按评论 ID 合并，才能补齐晚提交的较小 ID。
-- 帖子和评论按纯文本处理，不解析 Markdown 或 HTML。正文去除首尾空白后，帖子长度为 1～2000 个 Unicode 码点，评论长度为 1～1000 个码点，均不能包含 NUL。
+- 帖子和评论按纯文本处理，不解析 Markdown 或 HTML。正文去除首尾空白后，帖子和评论分别最多 2000、1000 个 Unicode 码点，均不能包含 NUL；纯文本帖正文至少 1 个码点，有图片时正文可以为空。图片必须先是当前用户上传的待关联图片，每帖最多 9 张。
+- 图片由服务端接受 JPEG/PNG 后重新编码：应用 EXIF 方向、去除元数据、最长边缩放到 2048 且不放大，不保留原图或原始文件名。上传单张默认不超过 5 MiB；上传受限流保护，超限返回 `413` / `429`。图片关联前不可公开读取，删除帖子或移除图片后立即停止提供，后台再异步清理文件。
+- `images` 在帖子响应中按展示顺序返回 `{id, url, width, height}`，`edited_at` 只在正文或图片实际修改时更新；`updated_at` 仍会随互动计数变化。图片读取成功返回原始字节和 `ETag`，不是统一 JSON；错误仍为 JSON。
 - 关注、取关、点赞、取消点赞、收藏和取消收藏均为幂等操作。发帖和评论不幂等；发生网络错误、超时或 `503` 时，提交结果可能未知，应先核对结果再重试。
 - 关注自己返回 `400`；关注或查询关注状态时目标不存在或已禁用返回 `404`。取关不校验目标账号状态。只能读取和标记自己的通知，访问其他用户的通知返回 `404`。
 - 默认登录态有效期为 24 小时，不自动续期。退出会撤销当前 Token；Redis 登录态丢失后，即使 JWT 尚未过期，也需要重新登录。
 - 注册和登录受限流保护。默认每个 1 分钟窗口内，同一 IP 最多通过 5 次注册、30 次登录，同一用户名最多通过 10 次登录；超限返回 `429` 和 `Retry-After`。
-- 默认发帖请求体上限为 32 KiB；注册、登录、编辑资料和评论为 16 KiB，超限返回 `413`。发帖、编辑资料和评论会先检查请求体大小，再执行鉴权。
+- 默认发帖/编辑请求体上限为 32 KiB；注册、登录、编辑资料和评论为 16 KiB，单张图片上传为 5 MiB 加 multipart 开销；超限返回 `413`。相关接口先检查请求体大小，再执行鉴权。
 
 ## 技术与架构
 
-后端采用单体服务，HTTP API、Outbox Relay、通知消费者、Feed 消费者和热榜定时任务在同一进程运行。
+后端采用单体服务，HTTP API、Outbox Relay、通知消费者、Feed 消费者、热榜定时任务和媒体清理 worker 在同一进程运行。
 
 | 部分 | 技术 |
 |---|---|
@@ -161,7 +183,9 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 | 数据库迁移 | golang-migrate，迁移文件嵌入迁移二进制 |
 | 测试 | Go testing、Vitest、Testing Library、MSW、Playwright |
 
-MySQL 保存账号、帖子、关注、互动、通知和 Outbox 事件。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、点赞和评论事件进入通知队列。
+MySQL 保存账号、帖子、图片元数据与关联、关注、互动、通知和 Outbox 事件；处理后的图片文件默认保存在本地 `data/media`（`media.root`）。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、点赞和评论事件进入通知队列。图片读取必须经过 API 的可见性校验，不能把媒体目录配置成静态目录直接暴露。
+
+图片上传先写待关联记录，再原子写入本地文件；发帖、编辑、删除与图片状态在同一个 MySQL 事务内提交。待关联图片超过 `media.draft_ttl` 或图片被移除/帖子被删除后，后台 worker 先删文件再删数据库记录，失败按周期重试。上传需要限流 Redis；媒体目录不可用时上传和读取返回 `503`。
 
 通知和 Feed 扇出异步完成，写请求成功时，通知或关注流可能尚未更新。收藏不产生通知；点赞或评论自己的帖子也不产生通知。取消点赞不撤回已有通知，重新点赞会产生新通知。
 
@@ -201,6 +225,8 @@ cp configs/config.example.yaml configs/config.yaml
 | `GOPULSE_REDIS_ADDR` | `127.0.0.1:6379` |
 | `GOPULSE_RABBITMQ_URL` | 本地 AMQP 地址，见配置示例 |
 | `GOPULSE_SNOWFLAKE_NODE_ID` | `1`，多实例必须各不相同，范围为 0～1023 |
+| `GOPULSE_MEDIA_ROOT` | 本地图片目录，开发默认 `data/media`，生产 compose 使用 `/var/lib/gopulse/media` |
+| `GOPULSE_MEDIA_MAX_FILE_BYTES` | 单张图片上限，默认 `5242880`（5 MiB） |
 
 全部配置及约束见 [配置示例](configs/config.example.yaml)。使用其他配置文件时，可执行 `make run CONFIG=/path/to/config.yaml`；迁移命令同样接受 `CONFIG`。
 
@@ -208,6 +234,7 @@ cp configs/config.example.yaml configs/config.yaml
 
 - `make build` 生成 `bin/gopulse-server` 和 `bin/gopulse-migrate`；`make web-build` 生成 `web/dist/`。Go 服务不托管前端静态文件。
 - 生产环境需由静态文件服务托管前端，并将页面路由回退到 `index.html`。`/api`、`/healthz` 和 `/readyz` 应转发至后端；Vite 开发代理不包含在生产构建中。
+- 多实例部署必须让所有后端实例读写同一份媒体目录/持久卷；只挂载到单个实例时，其他实例上的图片读取会返回 `503`。生产 compose 已为 server 挂载 `gopulse-prod-media` 命名卷；备份和恢复要把 MySQL 与媒体卷作为同一份内容处理，不能只恢复数据库。升级到内容扩展后，需执行 000003 迁移，并为已有部署补充媒体卷；反向代理请求体上限和超时需不低于 `media.max_file_bytes` 与 `media.upload_timeout`，仓库的 Nginx 配置默认允许 6 MiB 与 60 秒。
 - 经反向代理部署时，需在 `app.trusted_proxies` 中配置可信代理 IP 或 CIDR。默认不信任代理转发头，限流使用直接连接的对端 IP。
 - 升级到账号扩展迁移后，旧 JWT 缺少 `ver` Claim 会失效，用户需要重新登录。启用邮箱验证码/找回密码时需配置 `GOPULSE_AUTH_EMAIL_ENABLED=true`、`GOPULSE_AUTH_EMAIL_SECRET` 和 SMTP；启用 OAuth 时同时配置对应提供方客户端凭据，并在提供方登记 `{GOPULSE_AUTH_PUBLIC_API_BASE_URL}/api/v1/auth/oauth/{provider}/callback`。二维码与 OAuth 均使用 `GOPULSE_AUTH_WEB_BASE_URL`、`GOPULSE_AUTH_PUBLIC_API_BASE_URL`，不会从请求 Host 推导。
 - 从只支持关注事件的旧版本升级时，不能与新增点赞、评论事件的版本混合滚动发布。必须先暂停入口流量、停止全部旧实例，再启动新实例；保留队列、绑定、死信和 Outbox 数据。回滚版本也必须支持这些事件的解码、消费、绑定和可靠投递规则。Feed 队列与绑定同样需要保留。
@@ -253,7 +280,7 @@ PR 以及 `main`、`main-refactor`、`develop/**` 分支的推送会运行 [`.gi
 .github/workflows/   CI 工作流
 cmd/server/          后端入口与后台任务生命周期
 cmd/migrate/         数据库迁移命令
-internal/modules/    user、account、post、follow、interaction、notification、feed、hot
+internal/modules/    user、account、post、media、follow、interaction、notification、feed、hot
 internal/auth/       JWT、登录态和登录限流
 internal/outbox/     事务内事件写入
 internal/relay/      事件投递

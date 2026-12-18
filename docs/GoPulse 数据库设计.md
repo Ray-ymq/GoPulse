@@ -4,7 +4,7 @@
 
 ## 表总览
 
-共 10 张表：9 张业务表和 1 张事务发件箱表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+当前迁移共 11 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
 
 | 表名 | 作用 |
 |---|---|
@@ -18,6 +18,7 @@
 | `outbox_events` | 待投递和已投递的业务事件 |
 | `user_oauth_identities` | 第三方登录身份，不保存提供方令牌 |
 | `email_tasks` | 邮箱验证码投递任务 |
+| `post_images` | 帖子图片关联、待关联草稿与待清理文件 |
 
 ## 1. users — 用户
 
@@ -65,7 +66,7 @@ CREATE TABLE posts (
 - `user_id` 关联作者 `users.id`；`content` 保存纯文本正文。
 - `like_count`、`comment_count`、`collect_count` 是当前有效互动的冗余计数，也是互动计数的权威来源。
 - `status`：0 正常，1 已删除；帖子保留原记录，读取列表只展示正常帖子。
-- `created_at` 保存帖子雪花 ID 对应的 UTC 毫秒时间；`updated_at` 随行更新，计数变化也会更新它，不能将其解释为仅有正文编辑时变化。
+- `created_at` 保存帖子雪花 ID 对应的 UTC 毫秒时间；`updated_at` 随行更新，计数变化也会更新它，不能将其解释为仅有正文编辑时变化。迁移 000003 增加的 `edited_at` 只在正文或图片实际变化时更新，从未编辑为 `NULL`。
 - `idx_user(user_id, id)` 支撑作者帖子列表；`idx_created(created_at)` 支撑热榜时间窗口筛选。
 
 ## 3. follows — 关注关系
@@ -370,3 +371,39 @@ CREATE TABLE email_tasks (
 - 通知写入要求触发者与接收者均为正常状态，避免清理后由延迟事件重新生成通知。
 - `account.deletion` worker 在事务内按批软删除该用户帖子/评论、删除关注/点赞/收藏/通知，并同步修正 `comment_count`、`like_count`、`collect_count`，完成后写入 `purged_at`；失败可重试且幂等。
 - Feed/热榜缓存中的旧候选由读取过滤和后续重建自然淘汰，不要求同步清空全部缓存。
+
+## 13. 内容扩展（迁移 000003）
+
+`000003_post_extensions` 为 `posts` 增加 `edited_at`，并新增 `post_images`。既有纯文本帖子不需要回填：`edited_at` 为 `NULL`，读取响应中的 `images` 为 `[]`。
+
+```sql
+ALTER TABLE posts
+  ADD COLUMN edited_at DATETIME(3) NULL
+    COMMENT '最后一次修改正文或图片的时间，从未编辑为 NULL' AFTER updated_at;
+
+CREATE TABLE post_images (
+  id          BIGINT UNSIGNED  NOT NULL COMMENT '图片ID（雪花ID）',
+  user_id     BIGINT UNSIGNED  NOT NULL COMMENT '上传者，也是所属帖子作者',
+  post_id     BIGINT UNSIGNED  NULL COMMENT '所属帖子；待关联和待清理为 NULL',
+  position    TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '帖子内顺序，从 0 开始',
+  media_type  TINYINT UNSIGNED NOT NULL COMMENT '1 JPEG 2 PNG',
+  width       INT UNSIGNED     NOT NULL COMMENT '处理后的宽',
+  height      INT UNSIGNED     NOT NULL COMMENT '处理后的高',
+  byte_size   INT UNSIGNED     NOT NULL COMMENT '处理后的文件字节数',
+  status      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 待关联 1 已关联 2 待清理',
+  created_at  DATETIME(3)      NOT NULL,
+  updated_at  DATETIME(3)      NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_post_position (post_id, position),
+  KEY idx_owner_status (user_id, status),
+  KEY idx_status_updated (status, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子图片及待清理文件';
+```
+
+- 图片状态固定为 0 待关联、1 已关联、2 待清理；待关联和待清理行的 `post_id` 为 `NULL`，因此不受 `uk_post_position` 约束。唯一键保证每帖位置唯一并支撑按帖子读取图片。
+- 图片文件保存在 `media.root` 本地目录，路径由图片 ID 与格式推导；数据库只保存处理后元数据，不保存原始文件名、EXIF 或原图。服务端重新编码后的内容不可变。
+- 上传先写入待关联行再写文件；文件写入失败会清理该行或由 TTL worker 兜底。待关联图片达到 `media.draft_ttl` 后清理，移除图片与删除帖子在业务事务内改为待清理，worker 先删文件再删行。
+- 写事务固定顺序为“用户行 → 帖子行 → 图片行”；发帖、编辑、删除在事务内锁定并复核 `users.status` 与 `auth_version`，图片行按 ID 升序锁定。文件 I/O 不参与数据库事务。
+- `posts` 仍只做软删除；删除帖子不会删除评论、点赞、收藏、计数和通知，也不写新的 outbox 事件。Feed/热榜缓存仍只保存 ID，读取时过滤 `posts.status = 0` 并加载当前图片。
+- 图片公开读取必须同时满足 `post_images.status = 1`、`posts.status = 0` 且作者未注销；待关联、待清理和删除后的图片对公开接口不可见。成功响应使用不可变 ID 的 `ETag` 与 `Cache-Control: private, no-cache`，条件请求也要先完成可见性查询。
+- 账号注销 worker 在清理事务内把该账号所有图片置为待清理，不访问文件系统；已注销账号的图片同样在公开读取时被过滤。`down` 迁移只删除表与列，磁盘文件需手动清理。

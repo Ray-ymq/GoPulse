@@ -4,12 +4,13 @@
 
 ## Key 总览
 
-基线保留 7 类 Key。session 保存登录状态；限流计数限制注册与登录频率；Feed 收件箱、其就绪标记和热榜结果保存可从 MySQL 重建的缓存；锁协调重建过程。
+基线保留 7 类 Key；内容扩展增加媒体上传限流。session 保存登录状态；限流计数限制注册、登录与图片上传频率；Feed 收件箱、其就绪标记和热榜结果保存可从 MySQL 重建的缓存；锁协调重建过程。
 
 | Key | 类型 | 类别 | 内容 | TTL |
 |---|---|---|---|---|
 | `session:{userId}:{jti}` | String | 状态 | 登录态白名单，值为 `1` | 到 Token 的 `exp`，不续期 |
 | `ratelimit:auth:*` | String | 计数 | 注册与登录的窗口计数，见第 2 节 | 窗口长度，首次计数时设置 |
+| `ratelimit:media:upload:*` | String | 计数 | 图片上传的 IP 与用户窗口计数，见第 7 节 | `media.upload.window`，首次计数时设置 |
 | `feed:{userId}` | ZSet | 缓存 | 最多 500 条候选；member 为 20 位补零帖子 ID，score 为发布时间毫秒 | 最后一次成功扇出或重建发布后 7 天 |
 | `feed:ready:{userId}` | String | 标记 | 值为 `1`，表示收件箱已完成一次重建或确认空 | 成功重建发布后固定 7 天；扇出与读取均不续期 |
 | `feed:lock:{userId}` | String | 锁 | Feed 重建的随机 owner token | 10 秒 |
@@ -106,3 +107,16 @@ Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用�
   - `ratelimit:auth:qr:create:ip:{ip}`、`qr:poll:ip:{ip}`、`qr:confirm:ip:{ip}`（默认 10 / 120 / 60）
 - `session:{userId}:{jti}` 结构不变；密码重置、邮箱绑定/变更与注销通过 `users.auth_version` 与 JWT `ver` 使旧 session 失效，不依赖删除所有 session Key。旧 Key 可保留到自然过期但无法通过鉴权。
 - Redis 丢失验证码、OAuth/扫码票据只会让对应请求失效并需要重新发起；任务与账号注销事实保存在 MySQL 中，不能由 Redis 恢复或否定。
+
+## 7. 媒体上传限流
+
+图片字节、元数据、关联状态与清理进度都保存在本地文件和 MySQL 中，Redis 不保存图片状态，只承担上传固定窗口限流。
+
+| Key | 类型 | 内容 | TTL |
+|---|---|---|---|
+| `ratelimit:media:upload:ip:{ip}` | String | 来源 IP 在窗口内的图片上传计数 | `media.upload.window`，首次计数时设置 |
+| `ratelimit:media:upload:user:{userId}` | String | 已鉴权用户在窗口内的图片上传计数 | 同上 |
+
+- 两个维度都复用现有固定窗口 Lua 计数规则；IP 维度在读取请求体与鉴权前检查，用户维度在鉴权后、图片处理前检查。
+- 超限返回 `429` 与 `Retry-After`；Redis 不可用返回 `503`，不得跳过限流。
+- 限流计数可从零重建；Redis 丢失不会改变已上传图片、帖子关联或待清理文件。

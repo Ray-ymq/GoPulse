@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 0.9.0
+  version: 1.0.0
   description: |
     GoPulse 社交社区平台接口定义。当前包含基础检查、账号、公开用户主页、帖子、关注与关注状态、
-    互动、热榜、通知与 Feed 接口。
+    帖子图片、互动、热榜、通知与 Feed 接口。
   contact:
     name: GoPulse
 servers:
@@ -285,6 +285,113 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/images:
+    post:
+      tags: [post]
+      summary: 上传帖子图片
+      description: |
+        上传一张待关联图片，返回图片 ID 与处理后尺寸。图片只有关联到可见帖子后
+        才能通过公开接口读取；待关联图片在 `media.draft_ttl` 后由后台清理。
+
+        - 请求为 `multipart/form-data`，只允许一个字段名为 `image` 的文件；
+          文件需为 JPEG 或 PNG，单张上限默认 5 MiB（`media.max_file_bytes`）。
+        - 服务端按内容识别格式，校验原图尺寸与像素上限，应用 EXIF 方向、去除元数据、
+          缩放到最长边 `media.max_edge` 后重新编码；不保存原始文件名与原图。
+        - 请求体上限为文件上限加 multipart 协议开销，超限返回 `413`。
+          路由顺序为 IP 限流 → 请求体上限 → 鉴权 → 用户限流；Redis 不可用返回 `503`。
+        - 上传成功后图片仍不可公开读取；本次不提供手动删除待关联图片的接口。
+      operationId: uploadPostImage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              additionalProperties: false
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: JPEG 或 PNG 图片文件
+      responses:
+        '200':
+          description: 上传成功，返回待关联图片元数据
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/images/{imageId}:
+    get:
+      tags: [post]
+      summary: 读取帖子图片
+      description: |
+        返回已关联且所属帖子可见的图片字节。成功响应是原始图片，不是统一 JSON 响应；
+        错误响应仍是统一 JSON 结构。
+
+        - 只返回 `status = 1`、所属 `posts.status = 0` 且作者未注销的图片；
+          待关联、待清理、已删除帖子、已注销作者和不存在图片统一返回 `404`。
+        - 成功响应带 `ETag`、`Cache-Control: private, no-cache` 和 `nosniff`；
+          条件请求在完成可见性校验后才可能返回 `304`，删除后不会继续返回 `304`。
+        - 服务端不按文件名访问磁盘，公开读取不依赖存储目录暴露。
+      operationId: getPostImage
+      security: []
+      parameters:
+        - name: imageId
+          in: path
+          required: true
+          description: 图片 ID 的正十进制字符串
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]*$'
+      responses:
+        '200':
+          description: 图片字节
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+            ETag:
+              description: 基于不可变图片 ID 的实体标签
+              schema:
+                type: string
+            Cache-Control:
+              description: 当前固定为 `private, no-cache`
+              schema:
+                type: string
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 仍可见且实体标签未变化
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/posts:
     post:
       tags: [post]
@@ -292,9 +399,13 @@ paths:
       description: |
         创建帖子，返回帖子对象（含作者与互动计数），成功返回 `200`。
 
-        - `content`：必填，去除首尾 Unicode 空白后 1～2000 个 Unicode 码点，不得包含 NUL（U+0000）。
+        - `content`：去除首尾 Unicode 空白后 0～2000 个 Unicode 码点，不得包含 NUL（U+0000）。
           正文按纯文本保存：不做 HTML 转义、不解析 Markdown、不合并内部空白与换行；
-          长度按码点计算，组合 emoji 可能占用多个码点。
+          长度按码点计算，组合 emoji 可能占用多个码点。可省略 `content`，但正文与图片不能同时为空。
+        - `image_ids`：可选，当前用户已上传且未关联的图片 ID 数组，顺序即展示顺序；
+          最多 `media.max_images_per_post` 张（默认 9），元素必须是正十进制字符串且不能重复。
+          图片必须属于当前用户，未关联、未被清理且未被其他请求占用，否则返回 `400`。
+        - `images` 返回已关联图片的有序数组；`edited_at` 在从未编辑时为 `null`。
         - 作者 ID 只来自鉴权上下文，不接受请求体或查询参数指定。
         - `created_at` 取帖子 ID 的毫秒时间，`updated_at` 与之相同；新帖 `status = 0`，
           三个互动计数均为 `0`，响应不包含 `status`。
@@ -395,6 +506,87 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      tags: [post]
+      summary: 编辑帖子
+      description: |
+        只有作者可以编辑。不存在或已删除返回 `404`，非作者返回 `403`。
+        请求只允许 `content` 与 `image_ids`，至少提供一个；未知字段、`null` 与错误类型返回 `400`。
+
+        - `content` 省略时保留原正文；提供时按发帖规则重新校验。
+        - `image_ids` 省略时保留原图片与顺序；提供时是完整的有序替换列表，
+          可以保留当前图片、加入当前用户的新上传图片、移除图片并重排，`[]` 表示移除全部图片。
+        - 最终正文与图片不能同时为空；只有实际变化才刷新 `updated_at` 和 `edited_at`。
+        - 移除的图片立即不可再关联或公开读取；编辑不新增 outbox 事件，也不改变计数。
+        - 请求体上限沿用 `post.max_body_bytes`，检查在鉴权之前。
+        - 结果未知（`5xx` 或网络错误）时应先重新读取帖子确认，避免重复使用已移除的图片 ID。
+      operationId: updatePost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePostRequest'
+      responses:
+        '200':
+          description: 编辑后的完整帖子对象
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [post]
+      summary: 删除帖子
+      description: |
+        只有作者可以删除；不存在或已删除返回 `404`，非作者返回 `403`。
+        帖子软删除后与图片关联一起失效，服务端立即不再提供详情、列表和图片；
+        图片文件由后台 worker 异步物理删除。
+
+        - 评论、点赞、收藏关系、计数和通知不级联删除；已产生通知不撤回。
+        - 不写新的 outbox 事件。重复删除返回 `404`，最终状态幂等。
+        - 提交报错返回 `503`，结果可能未知；可用帖子详情确认，`404` 按已删除处理。
+      operationId: deletePost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: 删除成功
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostDeletedResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/users/{userId}/posts:
@@ -1805,7 +1997,7 @@ components:
                 message: 未登录或登录已过期
                 request_id: 56edc8a4f3084b4db9e17a1bc536d26e
     Forbidden:
-      description: 密码正确但账号禁用，或受保护请求对应的账号已禁用（`40301`）
+      description: 密码正确但账号禁用、受保护请求对应的账号已禁用，或编辑/删除非本人帖子（`40301`）
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -1838,7 +2030,7 @@ components:
       description: |
         资源不存在（`40401`）：帖子不存在或已删除、作者行缺失、用户不存在、
         关注目标不存在或已禁用、取消点赞或取消收藏时 `posts` 行不存在、
-        通知不存在或属于其他用户。对外不区分具体原因。
+        通知不存在或属于其他用户、图片不存在或当前不可见。对外不区分具体原因。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -1859,8 +2051,8 @@ components:
                 request_id: 1a2b3c4d5e6f708192a3b4c5d6e7f801
     PayloadTooLarge:
       description: |
-        请求体超过配置的字节上限（`auth.max_body_bytes`、`post.max_body_bytes`
-        或 `interaction.max_body_bytes`）（`41301`）
+        请求体或上传文件超过配置的字节上限（`auth.max_body_bytes`、`post.max_body_bytes`、
+        `interaction.max_body_bytes` 或 `media.max_file_bytes`）（`41301`）
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -1875,7 +2067,7 @@ components:
                 message: 请求体过大
                 request_id: 300db5554b132eb240cfd2d41e45916f
     TooManyRequests:
-      description: 注册或登录请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
+      description: 注册、登录或图片上传请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -1901,7 +2093,7 @@ components:
           schema:
             $ref: '#/components/schemas/Envelope'
     ServiceUnavailable:
-      description: MySQL 或 Redis 连接失败、超时等依赖不可用情况，包括无法完成限流检查（`50301`）
+      description: MySQL、Redis 或媒体文件存储不可用，包括无法完成限流检查与事务提交结果未知（`50301`）
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -2181,18 +2373,113 @@ components:
           description: 空字符串表示清空
     CreatePostRequest:
       type: object
-      required: [content]
       additionalProperties: false
+      description: |
+        正文可为空但必须至少提供一张图片；未提供图片时正文仍必须为 1～2000 个码点。
+        字段缺失表示不提供，显式 `null` 返回 400。
       properties:
         content:
           type: string
           description: |
-            正文，必填。去除首尾 Unicode 空白后长度为 1～2000 个 Unicode 码点，
+            正文。去除首尾 Unicode 空白后长度为 0～2000 个 Unicode 码点，
             不得包含 NUL（U+0000）；按纯文本保存，不做 HTML 转义、不解析 Markdown。
-            `null` 与缺少字段返回同一条错误。
-          minLength: 1
+            纯图片帖可省略或传空字符串。
+          minLength: 0
           maxLength: 2000
           examples: ['今天也要好好写代码']
+        image_ids:
+          type: array
+          maxItems: 9
+          uniqueItems: true
+          description: |
+            当前用户上传且尚未关联的图片 ID，按展示顺序排列。
+            元素必须是正十进制字符串，不带符号、空白或前导零。
+          items:
+            type: string
+            pattern: '^[1-9][0-9]*$'
+    UpdatePostRequest:
+      type: object
+      description: |
+        至少提供 content 或 image_ids；显式 null、未知字段和错误类型返回 400。
+        image_ids 是完整有序替换列表，不是增量操作。
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        content:
+          type: string
+          minLength: 0
+          maxLength: 2000
+          description: 省略时保留原正文；提供时去除首尾空白后按发帖规则校验
+        image_ids:
+          type: array
+          maxItems: 9
+          uniqueItems: true
+          description: |
+            完整有序图片 ID 列表；省略时保留原图片，空数组表示移除全部图片。
+            可包含当前帖子已有图片和当前用户的新上传图片。
+          items:
+            type: string
+            pattern: '^[1-9][0-9]*$'
+    ImageUpload:
+      type: object
+      required: [id, width, height, size]
+      properties:
+        id:
+          type: string
+          description: 待关联图片 ID 的十进制字符串
+          examples: ['2131807509009141762']
+        width:
+          type: integer
+          minimum: 1
+          description: 重新编码后的宽度
+        height:
+          type: integer
+          minimum: 1
+          description: 重新编码后的高度
+        size:
+          type: integer
+          minimum: 1
+          description: 重新编码后的文件字节数
+    ImageUploadResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ImageUpload'
+    PostImage:
+      type: object
+      required: [id, url, width, height]
+      properties:
+        id:
+          type: string
+          description: 图片 ID 的十进制字符串
+        url:
+          type: string
+          description: 相对 API 路径 `/api/v1/images/{id}`，客户端按 API 基地址解析
+          examples: ['/api/v1/images/2131807509009141762']
+        width:
+          type: integer
+          minimum: 1
+        height:
+          type: integer
+          minimum: 1
+    PostDeleted:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: boolean
+          const: true
+    PostDeletedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PostDeleted'
     PostAuthor:
       type: object
       description: 帖子作者信息，随帖子一次 JOIN 返回
@@ -2214,7 +2501,7 @@ components:
     Post:
       type: object
       description: 帖子。不包含 status：只有可见帖子会被返回。
-      required: [id, content, author, like_count, comment_count, collect_count, created_at, updated_at]
+      required: [id, content, author, like_count, comment_count, collect_count, created_at, updated_at, edited_at, images]
       properties:
         id:
           type: string
@@ -2246,6 +2533,17 @@ components:
           type: string
           format: date-time
           description: UTC 时间，RFC 3339，不输出毫秒
+        edited_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: 最后一次修改正文或图片的 UTC 时间；从未编辑为 null
+        images:
+          type: array
+          description: 按展示顺序排列的已关联图片；无图片时为空数组
+          items:
+            $ref: '#/components/schemas/PostImage'
     PostPage:
       type: object
       required: [items, next_cursor]
