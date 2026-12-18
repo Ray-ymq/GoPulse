@@ -7,11 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/post"
 )
 
 const (
-	postColumns   = "p.id, p.user_id, p.content, p.like_count, p.comment_count, p.collect_count, p.created_at, p.updated_at"
+	postColumns   = "p.id, p.user_id, p.content, p.like_count, p.comment_count, p.collect_count, p.created_at, p.updated_at, p.edited_at"
 	authorColumns = "u.id, u.username, u.nickname, u.avatar_url"
 
 	hotQuery = `
@@ -108,6 +109,9 @@ func (r *Repository) VisiblePosts(ctx context.Context, ids []int64) ([]post.Item
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历热榜帖子: %w", err)
 	}
+	if err := r.loadImages(ctx, items); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
@@ -150,19 +154,27 @@ func (r *Repository) FallbackTop(ctx context.Context, reference time.Time, limit
 	for rows.Next() {
 		var item post.Item
 		var score float64
+		var editedAt sql.NullTime
 		if err := rows.Scan(
 			&item.Post.ID, &item.Post.AuthorID, &item.Post.Content,
 			&item.Post.LikeCount, &item.Post.CommentCount, &item.Post.CollectCount,
-			&item.Post.CreatedAt, &item.Post.UpdatedAt,
+			&item.Post.CreatedAt, &item.Post.UpdatedAt, &editedAt,
 			&item.Author.ID, &item.Author.Username, &item.Author.Nickname, &item.Author.AvatarURL,
 			&score,
 		); err != nil {
 			return nil, fmt.Errorf("读取回源热榜帖子: %w", err)
 		}
+		if editedAt.Valid {
+			t := editedAt.Time
+			item.Post.EditedAt = &t
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历回源热榜帖子: %w", err)
+	}
+	if err := r.loadImages(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -174,13 +186,36 @@ type scanner interface {
 
 func scanItem(s scanner) (post.Item, error) {
 	var item post.Item
+	var editedAt sql.NullTime
 	if err := s.Scan(
 		&item.Post.ID, &item.Post.AuthorID, &item.Post.Content,
 		&item.Post.LikeCount, &item.Post.CommentCount, &item.Post.CollectCount,
-		&item.Post.CreatedAt, &item.Post.UpdatedAt,
+		&item.Post.CreatedAt, &item.Post.UpdatedAt, &editedAt,
 		&item.Author.ID, &item.Author.Username, &item.Author.Nickname, &item.Author.AvatarURL,
 	); err != nil {
 		return post.Item{}, fmt.Errorf("读取热榜帖子: %w", err)
 	}
+	if editedAt.Valid {
+		t := editedAt.Time
+		item.Post.EditedAt = &t
+	}
 	return item, nil
+}
+
+func (r *Repository) loadImages(ctx context.Context, items []post.Item) error {
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.Post.ID)
+	}
+	images, err := media.ListByPostIDs(ctx, r.db, ids)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].Post.Images = images[items[i].Post.ID]
+		if items[i].Post.Images == nil {
+			items[i].Post.Images = []media.Image{}
+		}
+	}
+	return nil
 }

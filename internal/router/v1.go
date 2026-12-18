@@ -10,6 +10,7 @@ import (
 	"gopulse/internal/modules/follow"
 	"gopulse/internal/modules/hot"
 	"gopulse/internal/modules/interaction"
+	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/modules/user"
@@ -64,9 +65,10 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	// 帖子与关注模块。读接口公开，写接口要求 JWT + session + 账号状态校验。
 	postRepo := post.NewRepository(deps.DB)
 	postHandler := post.NewHandler(post.NewService(post.Options{
-		Repo: postRepo,
-		IDs:  deps.IDs,
-		Page: cfg.Post.Page,
+		Repo:      postRepo,
+		IDs:       deps.IDs,
+		Page:      cfg.Post.Page,
+		MaxImages: cfg.Media.MaxImagesPerPost,
 	}))
 	feedRepo := feed.NewRepository(deps.DB)
 	feedCache := feed.NewCache(deps.Redis, cfg.Feed.Rebuild.LockTTL)
@@ -95,8 +97,35 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	posts.GET("", postHandler.List)
 	posts.GET("/:postId", postHandler.Get)
 
+	mediaLimiter := deps.MediaLimiter
+	if deps.Media != nil && mediaLimiter == nil {
+		mediaLimiter = auth.NewRateLimiter(deps.Redis, cfg.Media.Upload.Window)
+	}
+	mediaUploadIPKey := auth.MediaUploadIPKey
+	mediaUploadUserKey := auth.MediaUploadUserKey
+
 	// 互动写接口没有请求体，不接入 BodyLimit；评论与发帖一致，先限制请求体再鉴权。
 	auth := middleware.Authenticate(deps.Signer, deps.Sessions, repo)
+	posts.PATCH("/:postId",
+		middleware.BodyLimit(cfg.Post.MaxBodyBytes),
+		auth,
+		postHandler.Update,
+	)
+	posts.DELETE("/:postId", auth, postHandler.Delete)
+
+	if deps.Media != nil {
+		mediaHandler := media.NewHandler(deps.Media)
+		images := v1.Group("/images")
+		images.GET("/:imageId", mediaHandler.Get)
+		images.POST("",
+			middleware.IPRateLimit(mediaLimiter, mediaUploadIPKey, cfg.Media.Upload.IPLimit),
+			middleware.ExtendDeadline(cfg.Media.UploadTimeout),
+			middleware.BodyLimit(cfg.Media.MaxFileBytes+64*1024),
+			auth,
+			middleware.UserRateLimit(mediaLimiter, mediaUploadUserKey, cfg.Media.Upload.UserLimit),
+			mediaHandler.Upload,
+		)
+	}
 	posts.PUT("/:postId/like", auth, interactionHandler.Like)
 	posts.DELETE("/:postId/like", auth, interactionHandler.Unlike)
 	posts.PUT("/:postId/collect", auth, interactionHandler.Collect)

@@ -10,6 +10,7 @@ import (
 
 	driver "github.com/go-sql-driver/mysql"
 
+	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/outbox"
 )
@@ -18,7 +19,7 @@ import (
 const erDupEntry = 1062
 
 // postColumns 按帖子模块 postColumns 的相同顺序书写，扫描结果直接组装成 post.Item。
-const postColumns = "p.id, p.user_id, p.content, p.like_count, p.comment_count, p.collect_count, p.created_at, p.updated_at"
+const postColumns = "p.id, p.user_id, p.content, p.like_count, p.comment_count, p.collect_count, p.created_at, p.updated_at, p.edited_at"
 
 // authorColumns 按帖子模块 authorColumns 的相同顺序书写。
 const authorColumns = "u.id, u.username, u.nickname, u.avatar_url"
@@ -341,20 +342,39 @@ func (r *Repository) listPosts(
 	items := make([]PostItem, 0, limit)
 	for rows.Next() {
 		var item PostItem
+		var editedAt sql.NullTime
 		if err := rows.Scan(
 			&item.RelationID,
 			&item.Item.Post.ID, &item.Item.Post.AuthorID, &item.Item.Post.Content,
 			&item.Item.Post.LikeCount, &item.Item.Post.CommentCount, &item.Item.Post.CollectCount,
-			&item.Item.Post.CreatedAt, &item.Item.Post.UpdatedAt,
+			&item.Item.Post.CreatedAt, &item.Item.Post.UpdatedAt, &editedAt,
 			&item.Item.Author.ID, &item.Item.Author.Username,
 			&item.Item.Author.Nickname, &item.Item.Author.AvatarURL,
 		); err != nil {
 			return nil, fmt.Errorf("读取互动帖子: %w", err)
 		}
+		if editedAt.Valid {
+			t := editedAt.Time
+			item.Item.Post.EditedAt = &t
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历互动帖子列表: %w", err)
+	}
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.Item.Post.ID)
+	}
+	images, err := media.ListByPostIDs(ctx, r.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].Item.Post.Images = images[items[i].Item.Post.ID]
+		if items[i].Item.Post.Images == nil {
+			items[i].Item.Post.Images = []media.Image{}
+		}
 	}
 	return items, nil
 }

@@ -41,12 +41,63 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	item, err := h.svc.Create(c.Request.Context(), identity.UserID, in)
+	item, err := h.svc.Create(c.Request.Context(), identity, in)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
 	response.OK(c, NewItemResponse(*item))
+}
+
+// Update 处理 PATCH /api/v1/posts/:postId。
+func (h *Handler) Update(c *gin.Context) {
+	postID, err := parsePathID(c.Param("postId"), "postId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	identity, ok := auth.IdentityFromContext(c.Request.Context())
+	if !ok {
+		response.Fail(c, response.ErrUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		h.fail(c, &ValidationError{Message: "读取请求体失败"})
+		return
+	}
+	in, err := decodeUpdatePost(body)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	item, err := h.svc.Update(c.Request.Context(), identity, postID, in)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, NewItemResponse(*item))
+}
+
+// Delete 处理 DELETE /api/v1/posts/:postId。
+func (h *Handler) Delete(c *gin.Context) {
+	postID, err := parsePathID(c.Param("postId"), "postId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	identity, ok := auth.IdentityFromContext(c.Request.Context())
+	if !ok {
+		response.Fail(c, response.ErrUnauthorized)
+		return
+	}
+	if err := h.svc.Delete(c.Request.Context(), identity, postID); err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, struct {
+		Deleted bool `json:"deleted"`
+	}{Deleted: true})
 }
 
 // Get 处理 GET /api/v1/posts/:postId。
@@ -107,6 +158,10 @@ func (h *Handler) fail(c *gin.Context, err error) {
 		response.Fail(c, response.ErrNotFound.WithMessage("帖子不存在"))
 	case errors.Is(err, ErrUserNotFound):
 		response.Fail(c, response.ErrNotFound.WithMessage("用户不存在"))
+	case errors.Is(err, ErrForbidden):
+		response.Fail(c, response.ErrForbidden.WithMessage("只有作者可以操作该帖子"))
+	case errors.Is(err, ErrAccountChanged):
+		response.Fail(c, response.ErrUnauthorized)
 	case errors.Is(err, ErrCommitUncertain):
 		// 提交报错时结果可能未知，明确提示客户端重试前先确认。
 		response.Fail(c, response.ErrUnavailable.WithMessage("提交结果未知，请确认后再重试").WithCause(err))

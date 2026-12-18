@@ -41,6 +41,8 @@ func TestWriteRoutesRequireAuth(t *testing.T) {
 		body   string
 	}{
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
+		{http.MethodPatch, "/api/v1/posts/2", `{"content":"hi"}`},
+		{http.MethodDelete, "/api/v1/posts/2", ""},
 		{http.MethodPut, "/api/v1/users/2/follow", ""},
 		{http.MethodDelete, "/api/v1/users/2/follow", ""},
 		{http.MethodGet, "/api/v1/users/2/follow", ""},

@@ -21,6 +21,15 @@ const contentMaxRunes = 2000
 // Content 为 nil 表示字段缺失或为 null，两者落到同一条错误。
 type CreateInput struct {
 	Content *string
+	// ImageIDs 是待关联图片的十进制 ID 列表，按上传后的展示顺序排列。
+	ImageIDs []string
+}
+
+// UpdateInput 是编辑帖子的原始输入，用 nil/Set 区分未提供字段。
+type UpdateInput struct {
+	Content     *string
+	ImageIDs    []string
+	ImageIDsSet bool
 }
 
 // ListInput 是列表查询的原始分页参数，空字符串表示未提供。
@@ -46,7 +55,8 @@ type Page struct {
 
 // createRequest 是发帖请求体。使用指针区分 null/缺失与空字符串。
 type createRequest struct {
-	Content *string `json:"content"`
+	Content  json.RawMessage `json:"content"`
+	ImageIDs json.RawMessage `json:"image_ids"`
 }
 
 // decodeCreatePost 解析发帖请求体，拒绝未知字段、类型错误与尾随内容。
@@ -61,7 +71,78 @@ func decodeCreatePost(body []byte) (CreateInput, error) {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return CreateInput{}, invalid("请求体只能包含一个 JSON 对象")
 	}
-	return CreateInput{Content: req.Content}, nil
+	content, _, err := decodeOptionalString(req.Content, "content")
+	if err != nil {
+		return CreateInput{}, err
+	}
+	imageIDs, _, err := decodeOptionalStringArray(req.ImageIDs, "image_ids")
+	if err != nil {
+		return CreateInput{}, err
+	}
+	return CreateInput{Content: content, ImageIDs: imageIDs}, nil
+}
+
+type updateRequest struct {
+	Content  json.RawMessage `json:"content"`
+	ImageIDs json.RawMessage `json:"image_ids"`
+}
+
+// decodeUpdatePost 解析编辑请求体，拒绝未知字段、null 类型与尾随内容。
+func decodeUpdatePost(body []byte) (UpdateInput, error) {
+	var req updateRequest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return UpdateInput{}, describeDecodeError(err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return UpdateInput{}, invalid("请求体只能包含一个 JSON 对象")
+	}
+	content, contentSet, err := decodeOptionalString(req.Content, "content")
+	if err != nil {
+		return UpdateInput{}, err
+	}
+	imageIDs, imageIDsSet, err := decodeOptionalStringArray(req.ImageIDs, "image_ids")
+	if err != nil {
+		return UpdateInput{}, err
+	}
+	if content == nil && !contentSet && !imageIDsSet {
+		return UpdateInput{}, invalid("至少提供 content 或 image_ids")
+	}
+	return UpdateInput{Content: content, ImageIDs: imageIDs, ImageIDsSet: imageIDsSet}, nil
+}
+
+// decodeOptionalString 区分字段缺失与 null；null 按类型错误处理。
+func decodeOptionalString(raw json.RawMessage, field string) (*string, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, true, invalid("字段 %s 类型错误", field)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, true, invalid("字段 %s 类型错误", field)
+	}
+	return &value, true, nil
+}
+
+// decodeOptionalStringArray 区分缺失与 null；只接受字符串数组。
+func decodeOptionalStringArray(raw json.RawMessage, field string) ([]string, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, true, invalid("字段 %s 类型错误", field)
+	}
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, true, invalid("字段 %s 必须是字符串数组", field)
+	}
+	if values == nil {
+		values = []string{}
+	}
+	return values, true, nil
 }
 
 func describeDecodeError(err error) error {
@@ -84,6 +165,18 @@ func describeDecodeError(err error) error {
 // validateContent 去除首尾 Unicode 空白并校验正文，返回入库与响应的值。
 // 正文按纯文本保存：不做 HTML 转义、不解析 Markdown、不合并内部空白与换行。
 func validateContent(raw string) (string, error) {
+	content, err := normalizeContent(raw)
+	if err != nil {
+		return "", err
+	}
+	if content == "" {
+		return "", invalid("正文不能为空")
+	}
+	return content, nil
+}
+
+// normalizeContent 去除首尾空白并校验 NUL 与长度，允许返回空字符串。
+func normalizeContent(raw string) (string, error) {
 	content := strings.TrimSpace(raw)
 	// NUL 不是空白，去除首尾空白后仍需单独拒绝。
 	if strings.IndexByte(content, 0) >= 0 {
@@ -91,9 +184,6 @@ func validateContent(raw string) (string, error) {
 	}
 	// 长度按码点计算，组合 emoji 可能占用多个码点。
 	n := utf8.RuneCountInString(content)
-	if n == 0 {
-		return "", invalid("正文不能为空")
-	}
 	if n > contentMaxRunes {
 		return "", invalid("正文最多 %d 个字符", contentMaxRunes)
 	}
@@ -162,14 +252,24 @@ type postAuthor struct {
 // ItemResponse 是帖子响应结构，不包含 status：只有可见帖子会被返回。
 // 互动模块的“我赞过 / 我收藏”列表复用它，避免两处 JSON 结构漂移。
 type ItemResponse struct {
-	ID           string     `json:"id"`
-	Content      string     `json:"content"`
-	Author       postAuthor `json:"author"`
-	LikeCount    int64      `json:"like_count"`
-	CommentCount int64      `json:"comment_count"`
-	CollectCount int64      `json:"collect_count"`
-	CreatedAt    string     `json:"created_at"`
-	UpdatedAt    string     `json:"updated_at"`
+	ID           string          `json:"id"`
+	Content      string          `json:"content"`
+	Author       postAuthor      `json:"author"`
+	LikeCount    int64           `json:"like_count"`
+	CommentCount int64           `json:"comment_count"`
+	CollectCount int64           `json:"collect_count"`
+	CreatedAt    string          `json:"created_at"`
+	UpdatedAt    string          `json:"updated_at"`
+	EditedAt     *string         `json:"edited_at"`
+	Images       []ImageResponse `json:"images"`
+}
+
+// ImageResponse 是帖子响应中的图片展示信息。
+type ImageResponse struct {
+	ID     string `json:"id"`
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 // pageResponse 是列表响应结构。items 为空时序列化为 []，next_cursor 末页为 null。
@@ -180,6 +280,21 @@ type pageResponse struct {
 
 // NewItemResponse 由帖子与作者构造响应结构，供本包与互动模块共用。
 func NewItemResponse(item Item) ItemResponse {
+	images := make([]ImageResponse, 0, len(item.Post.Images))
+	for _, image := range item.Post.Images {
+		id := formatID(image.ID)
+		images = append(images, ImageResponse{
+			ID:     id,
+			URL:    "/api/v1/images/" + id,
+			Width:  image.Width,
+			Height: image.Height,
+		})
+	}
+	var editedAt *string
+	if item.Post.EditedAt != nil {
+		formatted := formatTime(*item.Post.EditedAt)
+		editedAt = &formatted
+	}
 	return ItemResponse{
 		ID:      formatID(item.Post.ID),
 		Content: item.Post.Content,
@@ -194,6 +309,8 @@ func NewItemResponse(item Item) ItemResponse {
 		CollectCount: item.Post.CollectCount,
 		CreatedAt:    formatTime(item.Post.CreatedAt),
 		UpdatedAt:    formatTime(item.Post.UpdatedAt),
+		EditedAt:     editedAt,
+		Images:       images,
 	}
 }
 

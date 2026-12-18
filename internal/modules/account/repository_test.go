@@ -172,6 +172,7 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 		_, _ = db.Exec("DELETE FROM comments WHERE post_id IN (?, ?)", postA, postB)
 		_, _ = db.Exec("DELETE FROM post_likes WHERE post_id IN (?, ?)", postA, postB)
 		_, _ = db.Exec("DELETE FROM post_collects WHERE post_id IN (?, ?)", postA, postB)
+		_, _ = db.Exec("DELETE FROM post_images WHERE id IN (?, ?)", postA+8, postA+9)
 	})
 	if _, err := db.Exec(`
 		INSERT INTO comments (id, post_id, user_id, content, status, created_at)
@@ -196,6 +197,15 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 	if _, err := db.Exec(`
 		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at)
 		VALUES (?, ?, ?, 3, 0, 0, 0, ?)`, postA+7, userB, userA, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO post_images
+			(id, user_id, post_id, position, media_type, width, height, byte_size, status, created_at, updated_at)
+		VALUES (?, ?, ?, 0, 1, 1, 1, 1, 1, ?, ?),
+		       (?, ?, NULL, 0, 1, 1, 1, 1, 0, ?, ?)`,
+		postA+8, userA, postA, now, now, postA+9, userA, now, now,
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.DeleteAccountIfVersion(ctx, userA, 0, now); err != nil {
@@ -226,6 +236,12 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM user_oauth_identities WHERE user_id = ?", userA).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("身份未清理: %d %v", remaining, err)
+	}
+	if err := db.QueryRow(`
+		SELECT COUNT(*) FROM post_images
+		WHERE id IN (?, ?) AND status = 2 AND post_id IS NULL`, postA+8, postA+9).
+		Scan(&remaining); err != nil || remaining != 2 {
+		t.Fatalf("注销账号图片未标记待清理: %d %v", remaining, err)
 	}
 	var purged sql.NullTime
 	if err := db.QueryRow("SELECT purged_at FROM users WHERE id = ?", userA).Scan(&purged); err != nil || !purged.Valid {

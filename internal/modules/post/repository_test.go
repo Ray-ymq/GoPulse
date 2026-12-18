@@ -15,6 +15,7 @@ import (
 
 	"gopulse/internal/config"
 	"gopulse/internal/infra/mysql"
+	"gopulse/internal/modules/media"
 	"gopulse/internal/outbox"
 )
 
@@ -137,7 +138,7 @@ func TestRepositoryCreateWritesPostAndEventInOneTx(t *testing.T) {
 	authorID := newTestAuthor(t, db, 0)
 	p, ev := newTestPost(t, db, authorID)
 
-	if err := repo.Create(context.Background(), p, ev); err != nil {
+	if err := repo.Create(context.Background(), authorID, 0, p, nil, ev); err != nil {
 		t.Fatalf("发帖失败: %v", err)
 	}
 
@@ -224,7 +225,7 @@ func TestRepositoryCreateRollsBackWhenOutboxFails(t *testing.T) {
 
 	// payload 无法序列化：outbox 写入失败，事务整体回滚。
 	ev.Payload = make(chan int)
-	if err := repo.Create(context.Background(), p, ev); err == nil {
+	if err := repo.Create(context.Background(), authorID, 0, p, nil, ev); err == nil {
 		t.Fatal("outbox 写入失败应返回错误")
 	}
 
@@ -243,6 +244,97 @@ func TestRepositoryCreateRollsBackWhenOutboxFails(t *testing.T) {
 	}
 }
 
+func TestRepositoryImageLifecycleOnCreateEditDelete(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewRepository(db)
+	mediaRepo := media.NewRepository(db)
+	authorID := newTestAuthor(t, db, 0)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	imageIDs := []int64{
+		testNode(t).Generate().Int64(),
+		testNode(t).Generate().Int64(),
+	}
+	for _, id := range imageIDs {
+		img := &media.Image{
+			ID: id, UserID: authorID, Type: media.TypeJPEG,
+			Width: 640, Height: 480, ByteSize: 1024,
+			Status: media.StatusDraft, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := mediaRepo.InsertDraft(ctx, img); err != nil {
+			t.Fatalf("插入待关联图片失败: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM post_images WHERE id IN (?, ?)", imageIDs[0], imageIDs[1])
+	})
+
+	p, ev := newTestPost(t, db, authorID)
+	p.Content = ""
+	if err := repo.Create(ctx, authorID, 0, p, imageIDs, ev); err != nil {
+		t.Fatalf("带图片发帖失败: %v", err)
+	}
+	if len(p.Images) != 2 || p.Images[0].ID != imageIDs[0] || p.Images[0].Position != 0 {
+		t.Fatalf("创建后的图片 = %+v", p.Images)
+	}
+	item, err := repo.FindByID(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("读取详情失败: %v", err)
+	}
+	if len(item.Post.Images) != 2 || item.Post.Images[1].ID != imageIDs[1] {
+		t.Fatalf("详情图片 = %+v", item.Post.Images)
+	}
+
+	content := "编辑后的正文"
+	updated, err := repo.Update(ctx, authorID, 0, p.ID, UpdatePatch{
+		Content: &content, ImageIDs: []int64{imageIDs[1], imageIDs[0]}, ImageIDsSet: true,
+	})
+	if err != nil {
+		t.Fatalf("编辑失败: %v", err)
+	}
+	if updated.Content != content || updated.EditedAt == nil ||
+		len(updated.Images) != 2 || updated.Images[0].ID != imageIDs[1] {
+		t.Fatalf("编辑结果 = %+v", updated)
+	}
+
+	updated, err = repo.Update(ctx, authorID, 0, p.ID, UpdatePatch{
+		ImageIDs: []int64{imageIDs[1]}, ImageIDsSet: true,
+	})
+	if err != nil {
+		t.Fatalf("移除图片失败: %v", err)
+	}
+	if len(updated.Images) != 1 || updated.Images[0].ID != imageIDs[1] {
+		t.Fatalf("移除后图片 = %+v", updated.Images)
+	}
+	var status uint8
+	var postID sql.NullInt64
+	if err := db.QueryRow("SELECT status, post_id FROM post_images WHERE id = ?", imageIDs[0]).
+		Scan(&status, &postID); err != nil {
+		t.Fatal(err)
+	}
+	if status != uint8(media.StatusPendingDelete) || postID.Valid {
+		t.Errorf("移除图片 status=%d postID=%v, want 2/NULL", status, postID)
+	}
+
+	if err := repo.Delete(ctx, authorID, 0, p.ID); err != nil {
+		t.Fatalf("删除帖子失败: %v", err)
+	}
+	if err := db.QueryRow("SELECT status, post_id FROM post_images WHERE id = ?", imageIDs[1]).
+		Scan(&status, &postID); err != nil {
+		t.Fatal(err)
+	}
+	if status != uint8(media.StatusPendingDelete) || postID.Valid {
+		t.Errorf("删除后图片 status=%d postID=%v, want 2/NULL", status, postID)
+	}
+	if _, err := repo.FindByID(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除后详情应为 ErrNotFound，实际为 %v", err)
+	}
+	if err := repo.Delete(ctx, authorID, 0, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应为 ErrNotFound，实际为 %v", err)
+	}
+}
+
 func TestRepositoryFindByIDJoinsAuthorAndFiltersStatus(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewRepository(db)
@@ -250,7 +342,7 @@ func TestRepositoryFindByIDJoinsAuthorAndFiltersStatus(t *testing.T) {
 	p, ev := newTestPost(t, db, authorID)
 	ctx := context.Background()
 
-	if err := repo.Create(ctx, p, ev); err != nil {
+	if err := repo.Create(ctx, authorID, 0, p, nil, ev); err != nil {
 		t.Fatalf("发帖失败: %v", err)
 	}
 

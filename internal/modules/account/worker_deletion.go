@@ -177,6 +177,15 @@ func (w *DeletionWorker) cleanupUser(ctx context.Context, tx *sql.Tx, userID int
 		}
 	}
 
+	// 帖子已全部不可见：该账号的图片（含未关联草稿）统一解除关联并交给媒体清理 worker。
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE post_images
+		SET post_id = NULL, position = 0, status = 2, updated_at = ?
+		WHERE user_id = ? AND status IN (0, 1)`,
+		w.now().UTC().Truncate(time.Millisecond), userID); err != nil {
+		return fmt.Errorf("标记注销账号图片: %w", err)
+	}
+
 	if err := w.cleanupRelations(ctx, tx, "post_likes", "like_count", userID, batch); err != nil {
 		return err
 	}

@@ -27,6 +27,7 @@ import (
 	"gopulse/internal/modules/account"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/hot"
+	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/outbox"
 	"gopulse/internal/relay"
@@ -104,6 +105,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
+	mediaStore := media.NewFSStore(cfg.Media.Root)
+	if err := mediaStore.Ensure(); err != nil {
+		return fmt.Errorf("初始化媒体存储: %w", err)
+	}
+	mediaService := media.NewService(media.Options{
+		Repo:      media.NewRepository(db),
+		Store:     mediaStore,
+		Processor: media.NewProcessor(cfg.Media),
+		IDs:       node,
+		Config:    cfg.Media,
+	})
+	mediaWorker := media.NewCleanupWorker(db, mediaStore, cfg.Media, log)
+	mediaLimiter := auth.NewRateLimiter(cache, cfg.Media.Upload.Window)
 
 	signer := auth.NewSigner(cfg.Auth)
 	sessions := auth.NewSessionStore(cache)
@@ -206,16 +221,18 @@ func run() error {
 	})
 
 	engine, err := router.New(router.Deps{
-		Config:   cfg,
-		Logger:   log,
-		Health:   checker,
-		IDs:      node,
-		DB:       db,
-		Redis:    cache,
-		Signer:   signer,
-		Sessions: sessions,
-		Limiter:  limiter,
-		Account:  accountService,
+		Config:       cfg,
+		Logger:       log,
+		Health:       checker,
+		IDs:          node,
+		DB:           db,
+		Redis:        cache,
+		Signer:       signer,
+		Sessions:     sessions,
+		Limiter:      limiter,
+		MediaLimiter: mediaLimiter,
+		Account:      accountService,
+		Media:        mediaService,
 	})
 	if err != nil {
 		return err
@@ -243,6 +260,7 @@ func run() error {
 		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
 		namedWorker{name: "hot-materializer", run: hotWorker.Run},
 		namedWorker{name: "account-deletion", run: deletionWorker.Run},
+		namedWorker{name: "media-cleanup", run: mediaWorker.Run},
 	}
 	if emailWorker != nil {
 		tasks = append(tasks, namedWorker{name: "email-worker", run: emailWorker.Run})
