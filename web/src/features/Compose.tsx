@@ -15,6 +15,7 @@ import { Dialog, Failure } from '../components/ui/UI'
 import { useFeedback } from '../app/Feedback'
 import { codepoints, contentError } from '../lib/utils'
 import { useDraft } from './drafts'
+import { ImageDraftsEditor, useImageDrafts } from './postImages'
 export function Compose() {
   const auth = useAuth()
   return auth.user ? <ComposeSession key={auth.snapshot.epoch} /> : null
@@ -35,26 +36,37 @@ function ComposeSession() {
     finishSubmission,
     clear,
   } = useDraft('post')
+  const imageDrafts = useImageDrafts()
+  const hasImages = imageDrafts.items.length > 0
+  const imageBusy = !imageDrafts.allReady
   const [error, setError] = useState<unknown>()
   const blocker = useBlocker(
     ({ historyAction, currentLocation, nextLocation }) =>
       historyAction === 'POP' &&
-      !!content &&
+      (!!content || hasImages) &&
       new URLSearchParams(currentLocation.search).get('compose') === '1' &&
       new URLSearchParams(nextLocation.search).get('compose') !== '1',
   )
   useEffect(() => {
     if (blocker.state !== 'blocked') return
     if (
-      window.confirm('要关闭发帖窗口吗？未发布的内容会保留到下次打开发帖窗口。')
+      window.confirm(
+        '要关闭发帖窗口吗？未发布的正文会保留到下次打开发帖窗口，图片需要重新选择。',
+      )
     )
       blocker.proceed()
     else blocker.reset()
   }, [blocker])
   if (params.get('compose') !== '1' || !auth.user) return null
   function close() {
-    if (busy || (content && !window.confirm('要丢弃未发布的内容吗？'))) return
+    if (
+      busy ||
+      ((content || hasImages) &&
+        !window.confirm('要丢弃未发布的内容和图片吗？'))
+    )
+      return
     clear()
+    imageDrafts.clear()
     setError(undefined)
     const next = new URLSearchParams(params)
     next.delete('compose')
@@ -62,13 +74,23 @@ function ComposeSession() {
   }
   async function publish(event?: FormEvent) {
     event?.preventDefault()
-    if (contentError(content, 2000) || !startSubmission()) return
+    if (
+      contentError(content, 2000, hasImages) ||
+      !imageDrafts.allReady ||
+      !startSubmission()
+    )
+      return
     const captured = session.get()
     setError(undefined)
     try {
+      const body: { content: string; image_ids?: string[] } = {
+        content: content.trim(),
+      }
+      if (imageDrafts.readyIds.length > 0)
+        body.image_ids = imageDrafts.readyIds
       const post = await request<Post>('/posts', {
         method: 'POST',
-        body: { content: content.trim() },
+        body,
         auth: true,
       })
       if (!session.owns(captured)) return
@@ -81,6 +103,7 @@ function ComposeSession() {
         exact: true,
       })
       clear()
+      imageDrafts.clear()
       navigate(`/posts/${post.id}`, { state: { from: location.pathname } })
       feedback('已发布')
     } catch (failure) {
@@ -92,11 +115,14 @@ function ComposeSession() {
       if (session.owns(captured)) finishSubmission()
     }
   }
-  const over = !!content && !!contentError(content, 2000)
+  const over =
+    content.includes('\0') ||
+    codepoints(content.trim()) > 2000 ||
+    (!hasImages && codepoints(content.trim()) < 1)
   return (
     <Dialog
       title="写一条新帖子"
-      subtitle="此刻在想什么？正文会以纯文本显示。"
+      subtitle="此刻在想什么？正文会以纯文本显示，也可以添加图片。"
       close={close}
       kind="compose"
     >
@@ -130,14 +156,19 @@ function ComposeSession() {
               className={`char-count${over ? ' is-over' : ''}`}
             >
               {codepoints(content.trim())} / 2000
-              {over && ` · ${contentError(content, 2000)}`}
+              {over && ` · ${contentError(content, 2000, hasImages)}`}
             </p>
           </div>
         </div>
+        <ImageDraftsEditor drafts={imageDrafts} disabled={busy} />
         {!!error && <Failure error={error} />}
         {unknown ? (
           <div role="alert" className="warning-box">
-            <p>帖子可能已经发布，请先确认再重试。</p>
+            <p>
+              {hasImages
+                ? '帖子可能已经发布。含图片的帖子请先确认是否已发布，再决定是否重新提交。'
+                : '帖子可能已经发布，请先确认再重试。'}
+            </p>
             <div className="modal-actions">
               <Link className="btn btn--quiet" to="/settings/profile">
                 先到我的帖子确认
@@ -145,7 +176,7 @@ function ComposeSession() {
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={busy}
+                disabled={busy || imageBusy}
                 onClick={() => void publish()}
               >
                 确认未发布，重新提交
@@ -164,7 +195,7 @@ function ComposeSession() {
             </button>
             <button
               className="btn btn--primary"
-              disabled={busy || over}
+              disabled={busy || over || imageBusy}
             >
               {busy ? '正在发布…' : '发帖'}
             </button>

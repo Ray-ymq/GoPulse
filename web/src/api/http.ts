@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { session } from '../auth/session'
+import type { UploadedImage } from './types'
 export class StaleSessionError extends Error {}
 export class ApiError extends Error {
   status: number
@@ -75,6 +76,44 @@ export async function request<T>(
     if (!axios.isAxiosError(error) || axios.isCancel(error)) throw error
     const status = error.response?.status ?? 0
     if (status === 401 && options.auth && snapshot.accessToken)
+      session.replace(undefined, true, 'unauthorized')
+    const seconds = Number(error.response?.headers['retry-after'])
+    throw new ApiError(
+      status,
+      error.response?.headers['x-request-id'] ??
+        error.response?.data?.request_id,
+      Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 0,
+      error.response?.data?.message,
+    )
+  }
+}
+
+// uploadImage 使用 multipart 上传单张图片，独立于普通 JSON 请求的 15 秒超时。
+export async function uploadImage(
+  file: File,
+  signal?: AbortSignal,
+): Promise<UploadedImage> {
+  const snapshot = session.get()
+  const data = new FormData()
+  data.append('image', file)
+  try {
+    const response = await http.request<{ data: UploadedImage }>({
+      url: '/images',
+      method: 'POST',
+      data,
+      signal,
+      timeout: 60000,
+      headers: snapshot.accessToken
+        ? { Authorization: `Bearer ${snapshot.accessToken}` }
+        : undefined,
+    })
+    if (!session.owns(snapshot)) throw new StaleSessionError()
+    return response.data.data
+  } catch (error) {
+    if (!session.owns(snapshot)) throw new StaleSessionError()
+    if (!axios.isAxiosError(error) || axios.isCancel(error)) throw error
+    const status = error.response?.status ?? 0
+    if (status === 401 && snapshot.accessToken)
       session.replace(undefined, true, 'unauthorized')
     const seconds = Number(error.response?.headers['retry-after'])
     throw new ApiError(

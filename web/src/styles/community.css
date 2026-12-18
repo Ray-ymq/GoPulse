@@ -1988,3 +1988,191 @@ body:has(.ui-root[data-device="mobile"][data-screen="detail"]) .app-toast { bott
 .ui-root .qr-requester { padding: 12px; border-radius: 10px; background: var(--surface-sunken); font-size: 12px; color: var(--ink-2); }
 .ui-root .auth-simple .auth-brand { display: inline-flex; align-items: center; gap: 10px; margin-bottom: 18px; color: var(--ink); text-decoration: none; }
 .ui-root .auth-simple .auth-brand .brand-mark { width: 30px; height: 30px; }
+
+/* 内容扩展：帖子图片、编辑与删除。 */
+.ui-root .post-images {
+  display: grid;
+  align-items: start;
+  gap: 6px;
+  margin-top: 13px;
+}
+.ui-root .post-images--one {
+  max-width: 620px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ui-root .post-images--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ui-root .post-images--four {
+  max-width: 460px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ui-root .post-images--many {
+  max-width: 520px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ui-root .post-image {
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  border-radius: 9px;
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  text-decoration: none;
+}
+.ui-root .post-images--two .post-image,
+.ui-root .post-images--four .post-image,
+.ui-root .post-images--many .post-image {
+  aspect-ratio: 1 / 1;
+}
+.ui-root .post-images--one .post-image {
+  max-height: 540px;
+}
+.ui-root .post-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ui-root .post-images--one .post-image img {
+  max-height: 540px;
+  object-fit: contain;
+}
+.ui-root .post-image:hover img { filter: brightness(0.96); }
+.ui-root .post-image--failed {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  padding: 12px;
+  font-size: 12px;
+  text-align: center;
+}
+.ui-root .hot-images {
+  max-width: 360px;
+  margin-top: 8px;
+}
+.ui-root .detail-images { margin: 16px 0 4px; }
+.ui-root .detail-owner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.ui-root .confirm-copy {
+  margin-top: 11px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.ui-root .btn--danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+.ui-root .btn--danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  filter: brightness(0.94);
+}
+
+/* 图片选择与上传状态。 */
+.ui-root .image-editor { margin-top: 12px; }
+.ui-root .image-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.ui-root .image-edit-tile {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-sunken);
+}
+.ui-root .image-edit-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ui-root .image-edit-tile.is-uploading img { opacity: 0.55; }
+.ui-root .image-edit-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  text-align: center;
+}
+.ui-root .image-edit-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 2px;
+}
+.ui-root .image-edit-tools .icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink-2);
+  box-shadow: 0 2px 8px rgba(18, 36, 70, 0.16);
+}
+.ui-root .image-edit-tools .icon-btn .icon { width: 14px; height: 14px; }
+.ui-root .image-edit-state {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(18, 36, 70, 0.72);
+  color: #fff;
+  font-size: 10.5px;
+}
+.ui-root .image-edit-failed {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 5px;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--danger);
+  font-size: 10.5px;
+  text-align: center;
+}
+.ui-root .image-edit-failed .text-btn { font-size: 11px; }
+.ui-root .image-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ui-root .image-picker {
+  cursor: pointer;
+}
+.ui-root .image-picker.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.ui-root .image-hint {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+.ui-root .image-notice {
+  margin-top: 7px;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+@media (max-width: 760px) {
+  .ui-root .image-edit-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ui-root .post-images--many { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

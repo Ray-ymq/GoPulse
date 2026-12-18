@@ -3,6 +3,7 @@ import type { Post } from '../api/types'
 import { exactTime, time } from '../lib/utils'
 import { Icon } from './Icon'
 import { PostActions } from './PostActions'
+import { PostImages } from './PostImages'
 import { Avatar } from './ui/UI'
 
 export function PostCard({ post }: { post: Post }) {
@@ -24,7 +25,8 @@ export function PostCard({ post }: { post: Post }) {
           {time(post.created_at)}
         </time>
       </header>
-      <p className="post-text">{post.content}</p>
+      {post.content && <p className="post-text">{post.content}</p>}
+      <PostImages images={post.images} />
       <Link className="post-more" to={`/posts/${post.id}`}>
         查看全文 <Icon name="arrow-right" />
       </Link>

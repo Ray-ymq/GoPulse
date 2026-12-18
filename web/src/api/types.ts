@@ -22,6 +22,18 @@ export interface Login {
   expires_in: number
   user: User
 }
+export interface PostImage {
+  id: string
+  url: string
+  width: number
+  height: number
+}
+export interface UploadedImage {
+  id: string
+  width: number
+  height: number
+  size: number
+}
 export interface Post {
   id: string
   content: string
@@ -31,6 +43,8 @@ export interface Post {
   comment_count: number
   created_at: string
   updated_at: string
+  edited_at?: string | null
+  images?: PostImage[]
 }
 export interface Comment {
   id: string

@@ -168,7 +168,9 @@ function FeedAside() {
                   <span className="mini-rank">
                     {String(index + 1).padStart(2, '0')}
                   </span>
-                  <span className="mini-title">{post.content}</span>
+                  <span className="mini-title">
+                    {post.content || '图片帖子'}
+                  </span>
                 </Link>
               </li>
             ))}

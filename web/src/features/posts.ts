@@ -67,3 +67,33 @@ export function patchPost(id: string, patch: Partial<Post>) {
     } else queryClient.setQueryData(key, data)
   }
 }
+
+export function removePost(id: string) {
+  queryClient.removeQueries({ queryKey: ['post', id], exact: true })
+  queryClient.setQueriesData<{ items: Post[] }>({ queryKey: ['hot'] }, (old) =>
+    old ? { ...old, items: old.items.filter((post) => post.id !== id) } : old,
+  )
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const key = query.queryKey
+    if (
+      key[0] !== 'user-posts' &&
+      !(
+        key[0] === 'session' &&
+        (key[2] === 'feed' || key[2] === 'likes' || key[2] === 'collects')
+      )
+    )
+      continue
+    const old = queryClient.getQueryData<InfiniteData<Page<Post>>>(key)
+    if (!old) continue
+    const data = {
+      ...old,
+      pages: old.pages.map((page) => ({
+        ...page,
+        items: page.items.filter((post) => post.id !== id),
+      })),
+    }
+    if (query.state.isInvalidated) {
+      query.setState({ data })
+    } else queryClient.setQueryData(key, data)
+  }
+}

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { request } from '../api/http'
 import type { Post } from '../api/types'
 import { PostActions } from '../components/PostActions'
+import { PostImages } from '../components/PostImages'
 import { Avatar, Failure, Skeleton } from '../components/ui/UI'
 import { Icon } from '../components/Icon'
 import { exactTime, scrollMainToTop, time } from '../lib/utils'
@@ -71,8 +72,9 @@ export default function HotPage() {
               </div>
               <div className="hot-body">
                 <Link className="hot-title" to={`/posts/${post.id}`}>
-                  {post.content}
+                  {post.content || '图片帖子'}
                 </Link>
+                <PostImages images={post.images} className="hot-images" />
                 <div className="hot-meta">
                   <Link
                     className="hot-author-link"

@@ -11,10 +11,12 @@ import {
 import type { Comment, Post, Page } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
 import { session } from '../auth/session'
-import { patchPost, resetPages, usePages } from '../features/posts'
+import { patchPost, removePost, resetPages, usePages } from '../features/posts'
+import { EditPost } from '../features/EditPost'
 import { PostActions } from '../components/PostActions'
 import { FollowButton } from '../components/FollowButton'
-import { Avatar, Failure, Skeleton } from '../components/ui/UI'
+import { PostImages } from '../components/PostImages'
+import { Avatar, Dialog, Failure, Skeleton } from '../components/ui/UI'
 import { Icon } from '../components/Icon'
 import { codepoints, contentError, exactTime, time, unique } from '../lib/utils'
 import { useFeedback } from '../app/Feedback'
@@ -43,13 +45,84 @@ function PostDetail({ id }: { id: string }) {
   const navigate = useNavigate(),
     auth = useAuth(),
     feedback = useFeedback(),
-    [copy, setCopy] = useState(false)
+    [copy, setCopy] = useState(false),
+    [editing, setEditing] = useState(false),
+    [confirmDelete, setConfirmDelete] = useState(false),
+    [deleting, setDeleting] = useState(false),
+    [deleteError, setDeleteError] = useState<unknown>(),
+    [deleteUnknown, setDeleteUnknown] = useState(false)
   const query = useQuery({
     queryKey: ['post', id],
     queryFn: ({ signal }) => request<Post>(`/posts/${id}`, { signal }),
   })
-  if (query.error instanceof ApiError && query.error.status === 404)
+  if (!editing && query.error instanceof ApiError && query.error.status === 404)
     return <Missing />
+  function closeDelete() {
+    if (deleting) return
+    setConfirmDelete(false)
+    setDeleteError(undefined)
+    setDeleteUnknown(false)
+  }
+  function finishDelete() {
+    const authorId = query.data?.author.id
+    removePost(id)
+    if (authorId) {
+      void queryClient.invalidateQueries({
+        queryKey: ['user', authorId],
+        exact: true,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['user-posts', authorId],
+        exact: true,
+      })
+    }
+    setConfirmDelete(false)
+    feedback('帖子已删除')
+    navigate(authorId ? `/users/${authorId}` : '/hot', { replace: true })
+  }
+  async function deletePost() {
+    if (deleting) return
+    const captured = session.get()
+    setDeleting(true)
+    setDeleteError(undefined)
+    setDeleteUnknown(false)
+    try {
+      await request(`/posts/${id}`, { method: 'DELETE', auth: true })
+      if (!session.owns(captured)) return
+      finishDelete()
+    } catch (failure) {
+      if (
+        !session.owns(captured) ||
+        failure instanceof StaleSessionError
+      )
+        return
+      if (failure instanceof ApiError && failure.status === 404) {
+        finishDelete()
+        return
+      }
+      if (unknownResult(failure)) {
+        try {
+          await request<Post>(`/posts/${id}`)
+          if (!session.owns(captured)) return
+          setDeleteError(failure)
+          setDeleteUnknown(true)
+        } catch (checkFailure) {
+          if (!session.owns(captured)) return
+          if (
+            checkFailure instanceof ApiError &&
+            checkFailure.status === 404
+          ) {
+            finishDelete()
+            return
+          }
+          setDeleteError(failure)
+          setDeleteUnknown(true)
+        }
+      } else setDeleteError(failure)
+    } finally {
+      if (session.owns(captured)) setDeleting(false)
+    }
+  }
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(window.location.href)
@@ -113,14 +186,45 @@ function PostDetail({ id }: { id: string }) {
                     >
                       {time(query.data.created_at)}
                     </time>
+                    {query.data.edited_at && (
+                      <>
+                        <span aria-hidden="true"> · </span>
+                        <span title={exactTime(query.data.edited_at)}>
+                          已编辑
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               </Link>
-              {auth.user && auth.user.id !== query.data.author.id && (
+              {auth.user?.id === query.data.author.id ? (
+                <div className="detail-owner-actions">
+                  <button
+                    type="button"
+                    className="btn btn--quiet btn--small"
+                    onClick={() => setEditing(true)}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--quiet btn--small"
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    删除
+                  </button>
+                </div>
+              ) : auth.user ? (
                 <FollowButton userId={query.data.author.id} />
-              )}
+              ) : null}
             </header>
-            <p className="detail-content">{query.data.content}</p>
+            {query.data.content && (
+              <p className="detail-content">{query.data.content}</p>
+            )}
+            <PostImages
+              images={query.data.images}
+              className="detail-images"
+            />
             <PostActions
               post={query.data}
               className="detail-actions"
@@ -141,6 +245,65 @@ function PostDetail({ id }: { id: string }) {
             count={query.data.comment_count}
             refreshPost={() => void query.refetch()}
           />
+          {editing && (
+            <EditPost
+              post={query.data}
+              onClose={() => setEditing(false)}
+              onReload={async () => {
+                const result = await query.refetch({ throwOnError: true })
+                if (result.data) patchPost(id, result.data)
+              }}
+            />
+          )}
+          {confirmDelete && (
+            <Dialog
+              title="删除这条帖子？"
+              subtitle="删除后帖子及其图片将不可访问，且无法恢复。"
+              close={closeDelete}
+              kind="confirm"
+            >
+              <p className="confirm-copy">
+                评论、点赞和收藏记录会保留在系统内部，但帖子不会再出现在任何列表或通知跳转中。
+              </p>
+              {!!deleteError && <Failure error={deleteError} />}
+              {deleteUnknown ? (
+                <div role="alert" className="warning-box">
+                  <p>删除结果可能未生效，请重新读取帖子确认当前状态。</p>
+                  <div className="modal-actions">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      onClick={() => {
+                        closeDelete()
+                        void query.refetch()
+                      }}
+                    >
+                      重新读取帖子
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={closeDelete}
+                    disabled={deleting}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--danger"
+                    onClick={() => void deletePost()}
+                    disabled={deleting}
+                  >
+                    {deleting ? '正在删除…' : '确认删除'}
+                  </button>
+                </div>
+              )}
+            </Dialog>
+          )}
         </>
       )}
     </div>
