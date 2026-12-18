@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -97,6 +98,14 @@ func QRPollIPKey(ip string) string { return "ratelimit:auth:qr:poll:ip:" + ip }
 
 // QRConfirmIPKey 是扫码登记/确认按 IP 计数的 Key。
 func QRConfirmIPKey(ip string) string { return "ratelimit:auth:qr:confirm:ip:" + ip }
+
+// MediaUploadIPKey 是图片上传按来源 IP 计数的 Key。
+func MediaUploadIPKey(ip string) string { return "ratelimit:media:upload:ip:" + ip }
+
+// MediaUploadUserKey 是图片上传按当前用户计数的 Key。
+func MediaUploadUserKey(userID int64) string {
+	return "ratelimit:media:upload:user:" + strconv.FormatInt(userID, 10)
+}
 
 // Allow 对 key 计数一次并判断是否超限。
 // Redis 不可用时返回错误，调用方不得跳过限流。
