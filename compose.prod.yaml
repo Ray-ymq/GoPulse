@@ -145,6 +145,10 @@ services:
       GOPULSE_AUTH_OAUTH_GOOGLE_ENABLED: ${GOPULSE_AUTH_OAUTH_GOOGLE_ENABLED:-false}
       GOPULSE_AUTH_OAUTH_GOOGLE_CLIENT_ID: ${GOPULSE_AUTH_OAUTH_GOOGLE_CLIENT_ID:-}
       GOPULSE_AUTH_OAUTH_GOOGLE_CLIENT_SECRET: ${GOPULSE_AUTH_OAUTH_GOOGLE_CLIENT_SECRET:-}
+      # 媒体文件保存在命名卷中；多实例部署需共享同一目录。
+      GOPULSE_MEDIA_ROOT: /var/lib/gopulse/media
+    volumes:
+      - gopulse-media:/var/lib/gopulse/media
     expose:
       - "8080"
     healthcheck:
@@ -194,3 +198,5 @@ volumes:
     name: gopulse-prod-redis-data
   rabbitmq-data:
     name: gopulse-prod-rabbitmq-data
+  gopulse-media:
+    name: gopulse-prod-media

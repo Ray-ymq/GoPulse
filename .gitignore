@@ -15,6 +15,9 @@ coverage.out
 /web/node_modules/
 /web/dist/
 
+# 本地媒体文件
+/data/
+
 # 本地环境变量（保留示例文件，真实 .env 不提交）
 .env
 .env.*

@@ -23,7 +23,9 @@ FROM alpine:3.22
 
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S gopulse \
- && adduser -S -G gopulse gopulse
+ && adduser -S -G gopulse gopulse \
+ && mkdir -p /var/lib/gopulse/media \
+ && chown -R gopulse:gopulse /var/lib/gopulse
 
 WORKDIR /app
 
@@ -31,6 +33,7 @@ COPY --from=build /out/gopulse-server /usr/local/bin/gopulse-server
 COPY --from=build /out/gopulse-migrate /usr/local/bin/gopulse-migrate
 
 ENV TZ=UTC
+ENV GOPULSE_MEDIA_ROOT=/var/lib/gopulse/media
 USER gopulse
 
 EXPOSE 8080

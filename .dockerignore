@@ -12,3 +12,4 @@ web
 .env
 .env.*
 configs/config.yaml
+data
