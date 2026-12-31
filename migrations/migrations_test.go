@@ -11,8 +11,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取迁移文件失败: %v", err)
 	}
-	if len(entries) != 6 {
-		t.Fatalf("迁移文件数量 = %d, want 6 (three up + three down): %v", len(entries), entries)
+	if len(entries) != 8 {
+		t.Fatalf("迁移文件数量 = %d, want 8 (four up + four down): %v", len(entries), entries)
 	}
 
 	up, err := FS.ReadFile("000001_init.up.sql")
@@ -61,5 +61,24 @@ func TestMigrationsEmbedded(t *testing.T) {
 	}
 	if got := strings.Count(string(down3), "DROP TABLE"); got != 1 {
 		t.Errorf("000003 down 迁移包含 %d 个 DROP TABLE, want 1", got)
+	}
+	up4, err := FS.ReadFile("000004_relation_extensions.up.sql")
+	if err != nil {
+		t.Fatalf("读取 000004 up 迁移失败: %v", err)
+	}
+	if got := strings.Count(string(up4), "CREATE TABLE"); got != 5 {
+		t.Errorf("000004 up 迁移包含 %d 个 CREATE TABLE, want 5", got)
+	}
+	for _, table := range []string{"user_blocks", "user_mutes", "friend_groups", "friend_group_members", "friend_requests"} {
+		if !strings.Contains(string(up4), table) {
+			t.Errorf("000004 up 迁移缺少 %s", table)
+		}
+	}
+	down4, err := FS.ReadFile("000004_relation_extensions.down.sql")
+	if err != nil {
+		t.Fatalf("读取 000004 down 迁移失败: %v", err)
+	}
+	if got := strings.Count(string(down4), "DROP TABLE"); got != 5 {
+		t.Errorf("000004 down 迁移包含 %d 个 DROP TABLE, want 5", got)
 	}
 }

@@ -16,6 +16,54 @@ export interface PublicUser extends User {
 }
 export interface FollowState {
   following: boolean
+  followed_by: boolean
+  mutual: boolean
+}
+export interface GroupRef {
+  id: string
+  name: string
+}
+export interface RelationSummary {
+  user: Author
+  following: boolean
+  followed_by: boolean
+  mutual: boolean
+  muted: boolean
+  friend_status: 'none' | 'incoming' | 'outgoing' | 'friends'
+  friend_request_id: string | null
+  group: GroupRef | null
+}
+export interface BlockState {
+  blocked: boolean
+}
+export interface MuteState {
+  muted: boolean
+}
+export interface RelationEntry {
+  user: Author
+  created_at: string
+}
+export interface FriendGroup {
+  id: string
+  name: string
+  member_count: number
+  created_at: string
+  updated_at: string
+}
+export interface FriendGroupList {
+  items: FriendGroup[]
+  ungrouped_count: number
+}
+export interface FriendItem {
+  user: Author
+  group: GroupRef | null
+}
+export interface FriendRequestItem {
+  id: string
+  user: Author
+  direction: 'incoming' | 'outgoing'
+  status: 'pending' | 'accepted' | 'rejected' | 'cancelled'
+  created_at: string
 }
 export interface Login {
   access_token: string

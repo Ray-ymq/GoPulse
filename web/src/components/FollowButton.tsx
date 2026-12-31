@@ -5,8 +5,15 @@ import type { FollowState } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
 import { session, sessionKey } from '../auth/session'
 import { queryClient } from '../app/queryClient'
+import { invalidateRelationQueries } from '../features/relations'
 import { Failure } from './ui/UI'
 import { Icon } from './Icon'
+
+const emptyState: FollowState = {
+  following: false,
+  followed_by: false,
+  mutual: false,
+}
 
 export function FollowButton({ userId }: { userId: string }) {
   const auth = useAuth(),
@@ -33,7 +40,11 @@ export function FollowButton({ userId }: { userId: string }) {
     setError(undefined)
     await queryClient.cancelQueries({ queryKey: key, exact: true })
     const old = queryClient.getQueryData<FollowState>(key)
-    queryClient.setQueryData<FollowState>(key, { following: !following })
+    queryClient.setQueryData<FollowState>(key, {
+      ...(old ?? emptyState),
+      following: !following,
+      mutual: false,
+    })
     try {
       const result = await request<FollowState>(`/users/${userId}/follow`, {
         method: following ? 'DELETE' : 'PUT',
@@ -41,33 +52,23 @@ export function FollowButton({ userId }: { userId: string }) {
       })
       if (!session.owns(captured)) return
       queryClient.setQueryData<FollowState>(key, result)
-      void queryClient.invalidateQueries({
-        queryKey: ['user', userId],
-        exact: true,
-      })
-      void queryClient.invalidateQueries({
-        queryKey: ['user', auth.user.id],
-        exact: true,
-      })
-      void queryClient.invalidateQueries({
-        queryKey: sessionKey(captured.epoch, 'feed'),
-        exact: true,
-      })
+      await invalidateRelationQueries(captured.epoch)
     } catch (failure) {
       if (!session.owns(captured) || failure instanceof StaleSessionError)
         return
-      queryClient.setQueryData<FollowState>(key, old ?? { following })
+      queryClient.setQueryData<FollowState>(key, old ?? emptyState)
       setError(failure)
     } finally {
       if (session.owns(captured)) setBusy(false)
     }
   }
-  const following = state.data?.following ?? false
+  const following = state.data?.following ?? false,
+    mutual = state.data?.mutual ?? false
   return (
     <>
       <button
         type="button"
-        className={`follow-btn${following ? ' is-following' : ''}`}
+        className={`follow-btn${following ? ' is-following' : ''}${mutual ? ' is-mutual' : ''}`}
         disabled={busy || state.isPending || state.isError}
         aria-pressed={following}
         onClick={() => void toggle()}
@@ -76,8 +77,8 @@ export function FollowButton({ userId }: { userId: string }) {
           '读取关注状态…'
         ) : (
           <>
-            <Icon name={following ? 'check' : 'plus'} />
-            {following ? '已关注' : '关注'}
+            <Icon name={mutual ? 'users' : following ? 'check' : 'plus'} />
+            {mutual ? '互相关注' : following ? '已关注' : '关注'}
           </>
         )}
       </button>

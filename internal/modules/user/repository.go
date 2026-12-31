@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	driver "github.com/go-sql-driver/mysql"
+
+	"gopulse/internal/viewer"
 )
 
 // erDupEntry 是 MySQL 唯一索引冲突的错误号。
@@ -75,12 +77,19 @@ const publicProfileQuery = `
 		(SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.status = 0),
 		(SELECT COUNT(*) FROM follows f WHERE f.follower_id = u.id),
 		(SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id)
-	FROM users u WHERE u.id = ?`
+	FROM users u
+	WHERE u.id = ?
+	  AND NOT EXISTS (
+		SELECT 1 FROM user_blocks b
+		WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+		   OR (b.blocker_id = u.id AND b.blocked_id = ?)
+	  )`
 
-// FindPublicByID 查询公开主页的资料与统计。账号不存在时返回 ErrNotFound。
+// FindPublicByID 查询公开主页的资料与统计。账号不存在、已注销或与当前浏览者存在拉黑关系时返回 ErrNotFound。
 func (r *Repository) FindPublicByID(ctx context.Context, userID int64) (*PublicProfile, error) {
 	var p PublicProfile
-	err := r.db.QueryRowContext(ctx, publicProfileQuery, userID).Scan(
+	viewerID := viewer.ID(ctx)
+	err := r.db.QueryRowContext(ctx, publicProfileQuery, userID, viewerID, viewerID).Scan(
 		&p.ID, &p.Username, &p.Nickname, &p.AvatarURL, &p.Bio, &p.Status, &p.CreatedAt, &p.UpdatedAt,
 		&p.PostCount, &p.FollowingCount, &p.FollowerCount,
 	)

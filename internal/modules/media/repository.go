@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gopulse/internal/viewer"
 )
 
 const imageColumns = "id, user_id, post_id, position, media_type, width, height, byte_size, status, created_at, updated_at"
@@ -47,7 +49,9 @@ func (r *Repository) DeleteDraft(ctx context.Context, id int64) error {
 }
 
 // FindVisible 读取可公开访问的图片元数据。
+// 携带有效登录态的浏览者与图片作者存在拉黑关系时同样返回 ErrNotFound。
 func (r *Repository) FindVisible(ctx context.Context, id int64) (*ServingImage, error) {
+	viewerID := viewer.ID(ctx)
 	var (
 		img       ServingImage
 		mediaType uint8
@@ -58,7 +62,12 @@ func (r *Repository) FindVisible(ctx context.Context, id int64) (*ServingImage, 
 		JOIN posts p ON p.id = i.post_id
 		JOIN users u ON u.id = p.user_id
 		WHERE i.id = ? AND i.status = 1 AND i.user_id = p.user_id
-		  AND p.status = 0 AND u.status <> 2`, id,
+		  AND p.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )`, id, viewerID, viewerID,
 	).Scan(&img.ID, &mediaType, &img.ByteSize, &img.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

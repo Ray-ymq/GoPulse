@@ -13,6 +13,7 @@ import (
 	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
+	"gopulse/internal/modules/relation"
 	"gopulse/internal/modules/user"
 )
 
@@ -52,6 +53,10 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	users := v1.Group("/users")
 	users.GET("/me", middleware.Authenticate(deps.Signer, deps.Sessions, repo), handler.Me)
 
+	// auth 要求完整鉴权；optionalAuth 用于公开读接口，携带有效凭据时按当前浏览者过滤拉黑/屏蔽内容。
+	requireAuth := middleware.Authenticate(deps.Signer, deps.Sessions, repo)
+	optionalAuth := middleware.OptionalAuthenticate(deps.Signer, deps.Sessions, repo)
+
 	if deps.Account != nil {
 		registerAccountExtensions(v1, deps, repo)
 	}
@@ -85,6 +90,14 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		IDs:  deps.IDs,
 		Page: cfg.Interaction.Page,
 	}))
+	// 关系扩展：拉黑、屏蔽、互关好友分组与好友申请。拉黑与接受好友申请会失效双方 Feed。
+	relationHandler := relation.NewHandler(relation.NewService(relation.Options{
+		Repo:        relation.NewRepository(deps.DB),
+		IDs:         deps.IDs,
+		Page:        cfg.Relation.Page,
+		Invalidator: feedCache,
+		Logger:      deps.Logger,
+	}))
 
 	posts := v1.Group("/posts")
 	// 发帖先按 post.max_body_bytes 限制请求体，再进入鉴权：
@@ -94,8 +107,8 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		middleware.Authenticate(deps.Signer, deps.Sessions, repo),
 		postHandler.Create,
 	)
-	posts.GET("", postHandler.List)
-	posts.GET("/:postId", postHandler.Get)
+	posts.GET("", optionalAuth, postHandler.List)
+	posts.GET("/:postId", optionalAuth, postHandler.Get)
 
 	mediaLimiter := deps.MediaLimiter
 	if deps.Media != nil && mediaLimiter == nil {
@@ -105,49 +118,71 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 	mediaUploadUserKey := auth.MediaUploadUserKey
 
 	// 互动写接口没有请求体，不接入 BodyLimit；评论与发帖一致，先限制请求体再鉴权。
-	auth := middleware.Authenticate(deps.Signer, deps.Sessions, repo)
 	posts.PATCH("/:postId",
 		middleware.BodyLimit(cfg.Post.MaxBodyBytes),
-		auth,
+		requireAuth,
 		postHandler.Update,
 	)
-	posts.DELETE("/:postId", auth, postHandler.Delete)
+	posts.DELETE("/:postId", requireAuth, postHandler.Delete)
 
 	if deps.Media != nil {
 		mediaHandler := media.NewHandler(deps.Media)
 		images := v1.Group("/images")
-		images.GET("/:imageId", mediaHandler.Get)
+		images.GET("/:imageId", optionalAuth, mediaHandler.Get)
 		images.POST("",
 			middleware.IPRateLimit(mediaLimiter, mediaUploadIPKey, cfg.Media.Upload.IPLimit),
 			middleware.ExtendDeadline(cfg.Media.UploadTimeout),
 			middleware.BodyLimit(cfg.Media.MaxFileBytes+64*1024),
-			auth,
+			requireAuth,
 			middleware.UserRateLimit(mediaLimiter, mediaUploadUserKey, cfg.Media.Upload.UserLimit),
 			mediaHandler.Upload,
 		)
 	}
-	posts.PUT("/:postId/like", auth, interactionHandler.Like)
-	posts.DELETE("/:postId/like", auth, interactionHandler.Unlike)
-	posts.PUT("/:postId/collect", auth, interactionHandler.Collect)
-	posts.DELETE("/:postId/collect", auth, interactionHandler.Uncollect)
+	posts.PUT("/:postId/like", requireAuth, interactionHandler.Like)
+	posts.DELETE("/:postId/like", requireAuth, interactionHandler.Unlike)
+	posts.PUT("/:postId/collect", requireAuth, interactionHandler.Collect)
+	posts.DELETE("/:postId/collect", requireAuth, interactionHandler.Uncollect)
 	posts.POST("/:postId/comments",
 		middleware.BodyLimit(cfg.Interaction.MaxBodyBytes),
-		auth,
+		requireAuth,
 		interactionHandler.CreateComment,
 	)
 	// 评论列表公开；互动状态只返回当前用户自己的点赞与收藏。
-	posts.GET("/:postId/comments", interactionHandler.ListComments)
-	posts.GET("/:postId/interaction", auth, interactionHandler.State)
+	posts.GET("/:postId/comments", optionalAuth, interactionHandler.ListComments)
+	posts.GET("/:postId/interaction", requireAuth, interactionHandler.State)
+
+	// 关系扩展静态段 /me 与参数段 /:userId 同级并存，Gin 优先匹配静态段。
+	users.GET("/me/blocks", requireAuth, relationHandler.ListBlocks)
+	users.GET("/me/mutes", requireAuth, relationHandler.ListMutes)
+	users.GET("/me/friends", requireAuth, relationHandler.ListFriends)
+	users.GET("/me/friend-groups", requireAuth, relationHandler.ListGroups)
+	users.POST("/me/friend-groups",
+		middleware.BodyLimit(cfg.Auth.MaxBodyBytes), requireAuth, relationHandler.CreateGroup)
+	users.PATCH("/me/friend-groups/:groupId",
+		middleware.BodyLimit(cfg.Auth.MaxBodyBytes), requireAuth, relationHandler.RenameGroup)
+	users.DELETE("/me/friend-groups/:groupId", requireAuth, relationHandler.DeleteGroup)
+	users.PUT("/me/friend-groups/:groupId/members/:userId", requireAuth, relationHandler.AssignGroupMember)
+	users.DELETE("/me/friend-groups/:groupId/members/:userId", requireAuth, relationHandler.RemoveGroupMember)
+	users.GET("/me/friend-requests", requireAuth, relationHandler.ListFriendRequests)
+	users.POST("/me/friend-requests/:requestId/accept", requireAuth, relationHandler.AcceptFriendRequest)
+	users.POST("/me/friend-requests/:requestId/reject", requireAuth, relationHandler.RejectFriendRequest)
+	users.DELETE("/me/friend-requests/:requestId", requireAuth, relationHandler.CancelFriendRequest)
 
 	// 静态段 /me 与参数段 /:userId/posts 同级并存，Gin 优先匹配静态段。
-	users.GET("/:userId", handler.Profile)
-	users.GET("/:userId/posts", postHandler.ListByAuthor)
-	users.GET("/:userId/follow", auth, followHandler.Following)
-	users.PUT("/:userId/follow", auth, followHandler.Follow)
-	users.DELETE("/:userId/follow", auth, followHandler.Unfollow)
+	users.GET("/:userId", optionalAuth, handler.Profile)
+	users.GET("/:userId/posts", optionalAuth, postHandler.ListByAuthor)
+	users.GET("/:userId/follow", requireAuth, followHandler.Following)
+	users.PUT("/:userId/follow", requireAuth, followHandler.Follow)
+	users.DELETE("/:userId/follow", requireAuth, followHandler.Unfollow)
+	users.GET("/:userId/relation", requireAuth, relationHandler.Summary)
+	users.PUT("/:userId/block", requireAuth, relationHandler.Block)
+	users.DELETE("/:userId/block", requireAuth, relationHandler.Unblock)
+	users.PUT("/:userId/mute", requireAuth, relationHandler.Mute)
+	users.DELETE("/:userId/mute", requireAuth, relationHandler.Unmute)
+	users.POST("/:userId/friend-requests", requireAuth, relationHandler.SendFriendRequest)
 	// 我赞过与我收藏的游标是关系 ID，与帖子列表的帖子 ID 游标不同。
-	users.GET("/me/likes", auth, interactionHandler.LikedPosts)
-	users.GET("/me/collects", auth, interactionHandler.CollectedPosts)
+	users.GET("/me/likes", requireAuth, interactionHandler.LikedPosts)
+	users.GET("/me/collects", requireAuth, interactionHandler.CollectedPosts)
 
 	// 热榜接口公开读取；定时物化 worker 在 server 中启动，读 miss 时由 service 回源。
 	hotRepo := hot.NewRepository(deps.DB, hot.ScoreConfig{
@@ -173,7 +208,7 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		MaterializeTimeout: cfg.Hot.Materialize.Timeout,
 		Logger:             deps.Logger,
 	}))
-	v1.GET("/hot", hotHandler.List)
+	v1.GET("/hot", optionalAuth, hotHandler.List)
 
 	// 通知接口全部要求 JWT + session + 账号状态校验；接收者 ID 只来自鉴权上下文。
 	notificationHandler := notification.NewHandler(notification.NewService(notification.Options{
@@ -199,7 +234,7 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		RebuildTimeout: cfg.Feed.Rebuild.Timeout,
 		Logger:         deps.Logger,
 	}))
-	v1.GET("/feed", auth, feedHandler.List)
+	v1.GET("/feed", requireAuth, feedHandler.List)
 }
 
 // registerAccountExtensions 注册账号扩展路由，复用基线账号仓储与鉴权依赖。

@@ -4,6 +4,7 @@ import { ApiError, request } from '../api/http'
 import type { Post, PublicUser } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
 import { FollowButton } from '../components/FollowButton'
+import { RelationActions } from '../components/RelationActions'
 import { PostCard } from '../components/PostCard'
 import { Avatar, Failure, Skeleton } from '../components/ui/UI'
 import { usePages } from '../features/posts'
@@ -34,7 +35,7 @@ function UserProfile({ id }: { id: string }) {
   const query = useQuery({
     queryKey: ['user', id],
     queryFn: ({ signal }) =>
-      request<PublicUser>(`/users/${id}`, { signal }),
+      request<PublicUser>(`/users/${id}`, { signal, auth: 'optional' }),
   })
   if (query.error instanceof ApiError && query.error.status === 404)
     return <Missing />
@@ -59,7 +60,10 @@ function UserProfile({ id }: { id: string }) {
                   编辑资料
                 </Link>
               ) : auth.user ? (
-                <FollowButton userId={profile.id} />
+                <>
+                  <FollowButton userId={profile.id} />
+                  <RelationActions userId={profile.id} />
+                </>
               ) : (
                 <Link
                   className="btn btn--primary login-follow-link"
@@ -105,7 +109,11 @@ function UserProfile({ id }: { id: string }) {
 }
 
 function UserPosts({ id }: { id: string }) {
-  const query = usePages<Post>(['user-posts', id], `/users/${id}/posts`)
+  const query = usePages<Post>(
+    ['user-posts', id],
+    `/users/${id}/posts`,
+    'optional',
+  )
   const items = unique(query.data?.pages.flatMap((page) => page.items) ?? [])
   return (
     <>

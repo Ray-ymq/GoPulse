@@ -99,7 +99,23 @@ it('用户主页展示资料并支持关注与取关', async () => {
       }),
     ),
     mockHttp.get(`http://localhost/api/v1/users/${other.id}/follow`, () =>
-      HttpResponse.json({ data: { following } }),
+      HttpResponse.json({
+        data: { following, followed_by: false, mutual: false },
+      }),
+    ),
+    mockHttp.get(`http://localhost/api/v1/users/${other.id}/relation`, () =>
+      HttpResponse.json({
+        data: {
+          user: other,
+          following,
+          followed_by: false,
+          mutual: false,
+          muted: false,
+          friend_status: 'none',
+          friend_request_id: null,
+          group: null,
+        },
+      }),
     ),
     mockHttp.put(`http://localhost/api/v1/users/${other.id}/follow`, () => {
       calls.push('PUT')
@@ -558,7 +574,23 @@ it('关注和取关后返回自己的主页会更新关注数', async () => {
       HttpResponse.json({ data: { items: [], next_cursor: null } }),
     ),
     mockHttp.get(`http://localhost/api/v1/users/${other.id}/follow`, () =>
-      HttpResponse.json({ data: { following } }),
+      HttpResponse.json({
+        data: { following, followed_by: false, mutual: false },
+      }),
+    ),
+    mockHttp.get(`http://localhost/api/v1/users/${other.id}/relation`, () =>
+      HttpResponse.json({
+        data: {
+          user: other,
+          following,
+          followed_by: false,
+          mutual: false,
+          muted: false,
+          friend_status: 'none',
+          friend_request_id: null,
+          group: null,
+        },
+      }),
     ),
     mockHttp.put(`http://localhost/api/v1/users/${other.id}/follow`, () => {
       following = true

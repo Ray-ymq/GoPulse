@@ -28,37 +28,111 @@ func NewRepository(db *sql.DB) *Repository {
 //
 // 主键冲突表示同一事件重复投递：不修改任何列，尤其不能把 is_read 重置为 0。
 // 非主键冲突的错误照常返回，不使用 INSERT IGNORE。
+// 写入前按用户 ID 升序共享锁定触发者与接收者，确认两者均正常，且不存在拉黑关系、
+// 接收者也没有屏蔽触发者；不满足条件时视为无需通知，返回 nil 由消费者确认消息。
 func (r *Repository) Insert(ctx context.Context, n *Notification) error {
 	if n.ID <= 0 || n.ReceiverID <= 0 || n.ActorID <= 0 {
 		return fmt.Errorf("通知参数无效")
 	}
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at)
-		SELECT ?, ?, ?, ?, ?, ?, 0, ? FROM DUAL
-		WHERE EXISTS (
-			SELECT 1 FROM users actor
-			JOIN users receiver ON receiver.id = ?
-			WHERE actor.id = ? AND actor.status = 0 AND receiver.status = 0
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启通知事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ids := []int64{n.ActorID, n.ReceiverID}
+	if ids[0] > ids[1] {
+		ids[0], ids[1] = ids[1], ids[0]
+	}
+	var (
+		rows *sql.Rows
+	)
+	if ids[0] == ids[1] {
+		rows, err = tx.QueryContext(ctx,
+			"SELECT id, status FROM users WHERE id = ? FOR SHARE", ids[0])
+	} else {
+		rows, err = tx.QueryContext(ctx,
+			"SELECT id, status FROM users WHERE id IN (?, ?) ORDER BY id FOR SHARE", ids[0], ids[1])
+	}
+	if err != nil {
+		return fmt.Errorf("锁定通知账号: %w", err)
+	}
+	active := make(map[int64]bool, 2)
+	for rows.Next() {
+		var (
+			id     int64
+			status uint8
 		)
+		if err := rows.Scan(&id, &status); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("读取通知账号: %w", err)
+		}
+		active[id] = status == 0
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("遍历通知账号: %w", err)
+	}
+	_ = rows.Close()
+	if !active[n.ActorID] || !active[n.ReceiverID] {
+		return nil
+	}
+
+	if n.ActorID != n.ReceiverID {
+		var suppressed int
+		err := tx.QueryRowContext(ctx, `
+			SELECT
+				EXISTS (
+					SELECT 1 FROM user_blocks b
+					WHERE (b.blocker_id = ? AND b.blocked_id = ?)
+					   OR (b.blocker_id = ? AND b.blocked_id = ?)
+				) OR EXISTS (
+					SELECT 1 FROM user_mutes m
+					WHERE m.muter_id = ? AND m.muted_id = ?
+				)`,
+			n.ReceiverID, n.ActorID, n.ActorID, n.ReceiverID,
+			n.ReceiverID, n.ActorID,
+		).Scan(&suppressed)
+		if err != nil {
+			return fmt.Errorf("检查通知抑制关系: %w", err)
+		}
+		if suppressed == 1 {
+			return nil
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
 		ON DUPLICATE KEY UPDATE notifications.id = notifications.id`,
 		n.ID, n.ReceiverID, n.ActorID, n.Type, n.PostID, n.CommentID, n.CreatedAt,
-		n.ReceiverID, n.ActorID,
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("写入通知: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交通知事务: %w", err)
 	}
 	return nil
 }
 
 // List 按通知 ID 倒序返回当前用户的通知，最多返回 params.Limit 条。
-// 触发者资料通过一次 JOIN 取得；触发者行缺失时该条不返回。
+// 触发者资料通过一次 JOIN 取得；触发者行缺失、与接收者存在拉黑关系或被接收者屏蔽时不返回。
 func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error) {
 	var query strings.Builder
 	query.WriteString(`
 		SELECT ` + notificationColumns + `, ` + actorColumns + `
 		FROM notifications n
 		JOIN users u ON u.id = n.actor_id AND u.status <> 2
-		WHERE n.receiver_id = ?`)
+		WHERE n.receiver_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = n.receiver_id AND b.blocked_id = n.actor_id)
+			   OR (b.blocker_id = n.actor_id AND b.blocked_id = n.receiver_id)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = n.receiver_id AND m.muted_id = n.actor_id
+		  )`)
 
 	args := make([]any, 0, 3)
 	args = append(args, params.ReceiverID)
@@ -102,7 +176,16 @@ func (r *Repository) UnreadCount(ctx context.Context, receiverID int64) (int64, 
 		SELECT COUNT(*)
 		FROM notifications n
 		JOIN users u ON u.id = n.actor_id AND u.status <> 2
-		WHERE n.receiver_id = ? AND n.is_read = 0`, receiverID,
+		WHERE n.receiver_id = ? AND n.is_read = 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = n.receiver_id AND b.blocked_id = n.actor_id)
+			   OR (b.blocker_id = n.actor_id AND b.blocked_id = n.receiver_id)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = n.receiver_id AND m.muted_id = n.actor_id
+		  )`, receiverID,
 	).Scan(&count); err != nil {
 		return 0, fmt.Errorf("统计未读通知: %w", err)
 	}

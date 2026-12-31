@@ -32,6 +32,7 @@ function Profile({ user }: { user: User }) {
   const posts = usePages<Post>(
     ['user-posts', user.id],
     `/users/${user.id}/posts`,
+    'optional',
   )
   const items = unique(posts.data?.pages.flatMap((page) => page.items) ?? [])
   const patch = {
@@ -142,6 +143,7 @@ function Profile({ user }: { user: User }) {
           </div>
           <nav className="profile-links" aria-label="我的内容">
             <Link to={`/users/${user.id}`}>我的主页 →</Link>
+            <Link to="/relations">好友与关系 →</Link>
             <Link to="/me/likes">我赞过 →</Link>
             <Link to="/me/collects">我收藏 →</Link>
             <Link to="/settings/security">账号安全 →</Link>

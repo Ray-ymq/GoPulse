@@ -2176,3 +2176,206 @@ body:has(.ui-root[data-device="mobile"][data-screen="detail"]) .app-toast { bott
   .ui-root .image-edit-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ui-root .post-images--many { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* ---------- 关系扩展：好友、分组、好友申请、拉黑与屏蔽 ---------- */
+.ui-root .relation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ui-root .relation-actions .failure { flex-basis: 100%; }
+.ui-root .mutual-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ui-root .mutual-badge .icon { width: 14px; height: 14px; }
+.ui-root .follow-btn.is-mutual {
+  border-color: rgba(37, 99, 235, 0.35);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.ui-root .btn--active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.ui-root .btn--danger-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger);
+}
+.ui-root .btn--danger-quiet:hover:not(:disabled) {
+  border-color: rgba(201, 54, 54, 0.25);
+  background: rgba(201, 54, 54, 0.06);
+  color: var(--danger);
+}
+.ui-root .relation-page { display: flex; flex-direction: column; gap: 18px; }
+.ui-root .relation-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-print);
+}
+.ui-root .relation-tab {
+  flex: 1 1 92px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.ui-root .relation-tab:hover { background: var(--surface-sunken); color: var(--ink); }
+.ui-root .relation-tab.is-active {
+  background: var(--primary);
+  color: #FFF9ED;
+  font-weight: 600;
+}
+.ui-root .relation-panel { display: flex; flex-direction: column; gap: 16px; }
+.ui-root .relation-card {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-print);
+}
+.ui-root .relation-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+.ui-root .relation-card-head h2 { font-size: 15px; font-weight: 600; color: var(--ink); }
+.ui-root .relation-hint { color: var(--ink-faint); font-size: 11px; line-height: 1.6; }
+.ui-root .relation-group-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.ui-root .relation-chip {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.ui-root .relation-chip:hover { border-color: var(--line-strong); color: var(--ink); }
+.ui-root .relation-chip.is-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+.ui-root .relation-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+.ui-root .relation-inline-form {
+  display: flex;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ui-root .relation-inline-form .input { flex: 1 1 150px; min-width: 0; height: 34px; }
+.ui-root .relation-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.ui-root .relation-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 2px;
+  border-top: 1px solid var(--line);
+}
+.ui-root .relation-row:first-child { border-top: 0; }
+.ui-root .relation-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-decoration: none;
+}
+.ui-root .relation-user:hover .relation-user-name { color: var(--primary-strong); }
+.ui-root .relation-user-copy { display: flex; flex-direction: column; min-width: 0; }
+.ui-root .relation-user-name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-root .relation-user-meta {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-root .relation-row-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ui-root .relation-select { width: auto; min-width: 104px; height: 32px; padding: 0 8px; font-size: 12px; }
+.ui-root .relation-empty {
+  padding: 14px 2px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.ui-root .relation-segment {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-sunken);
+}
+.ui-root .relation-segment button {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+.ui-root .relation-segment button.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(20, 33, 61, 0.08);
+}
+@media (max-width: 760px) {
+  .ui-root .relation-row { align-items: flex-start; flex-direction: column; }
+  .ui-root .relation-row-actions { width: 100%; justify-content: flex-start; }
+  .ui-root .relation-select { flex: 1 1 auto; }
+  .ui-root .relation-actions { justify-content: flex-start; }
+}

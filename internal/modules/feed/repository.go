@@ -65,9 +65,18 @@ func (r *Repository) RebuildCandidates(ctx context.Context, followerID int64, li
 		JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
 		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		WHERE f.follower_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = ? AND m.muted_id = p.user_id
+		  )
 		ORDER BY p.created_at DESC, p.id DESC
 		LIMIT ?`,
-		followerID, limit,
+		followerID, followerID, followerID, followerID, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("查询 Feed 重建候选: %w", err)
@@ -101,8 +110,8 @@ func (r *Repository) VisiblePosts(ctx context.Context, followerID int64, ids []i
 		return []post.Item{}, nil
 	}
 
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, followerID)
+	args := make([]any, 0, len(ids)+4)
+	args = append(args, followerID, followerID, followerID, followerID)
 	placeholders := make([]string, len(ids))
 	for i, id := range ids {
 		placeholders[i] = "?"
@@ -115,6 +124,15 @@ func (r *Repository) VisiblePosts(ctx context.Context, followerID int64, ids []i
 		JOIN users u ON u.id = p.user_id AND u.status <> 2
 		JOIN follows f ON f.follower_id = ? AND f.followee_id = p.user_id
 		WHERE p.status = 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = ? AND m.muted_id = p.user_id
+		  )
 		  AND p.id IN (` + strings.Join(placeholders, ", ") + `)`
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -151,6 +169,15 @@ func (r *Repository) FallbackPage(ctx context.Context, followerID int64, cursor 
 			JOIN posts p ON p.user_id = f.followee_id AND p.status = 0
 			JOIN users u ON u.id = p.user_id AND u.status <> 2
 			WHERE f.follower_id = ?
+			  AND NOT EXISTS (
+				SELECT 1 FROM user_blocks b
+				WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+				   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM user_mutes m
+				WHERE m.muter_id = ? AND m.muted_id = p.user_id
+			  )
 			ORDER BY p.created_at DESC, p.id DESC
 			LIMIT ?
 		)
@@ -159,8 +186,8 @@ func (r *Repository) FallbackPage(ctx context.Context, followerID int64, cursor 
 		JOIN posts p ON p.id = w.id AND p.status = 0
 		JOIN users u ON u.id = p.user_id AND u.status <> 2`)
 
-	args := make([]any, 0, 7)
-	args = append(args, followerID, maxCandidates)
+	args := make([]any, 0, 9)
+	args = append(args, followerID, followerID, followerID, followerID, maxCandidates)
 	if cursor != nil {
 		cursorTime := time.UnixMilli(cursor.PublishedAtMS).UTC()
 		query.WriteString(" WHERE (p.created_at < ? OR (p.created_at = ? AND p.id < ?))")

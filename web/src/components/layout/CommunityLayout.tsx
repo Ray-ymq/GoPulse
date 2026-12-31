@@ -127,6 +127,10 @@ export default function CommunityLayout() {
               <span>通知</span>
               {badge}
             </NavLink>
+            <NavLink className="rail-link" to="/relations">
+              <Icon name="users" />
+              <span>好友</span>
+            </NavLink>
           </nav>
           <button
             type="button"

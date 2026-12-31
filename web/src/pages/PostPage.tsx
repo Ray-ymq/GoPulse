@@ -53,7 +53,8 @@ function PostDetail({ id }: { id: string }) {
     [deleteUnknown, setDeleteUnknown] = useState(false)
   const query = useQuery({
     queryKey: ['post', id],
-    queryFn: ({ signal }) => request<Post>(`/posts/${id}`, { signal }),
+    queryFn: ({ signal }) =>
+      request<Post>(`/posts/${id}`, { signal, auth: 'optional' }),
   })
   if (!editing && query.error instanceof ApiError && query.error.status === 404)
     return <Missing />
@@ -102,7 +103,7 @@ function PostDetail({ id }: { id: string }) {
       }
       if (unknownResult(failure)) {
         try {
-          await request<Post>(`/posts/${id}`)
+          await request<Post>(`/posts/${id}`, { auth: 'optional' })
           if (!session.owns(captured)) return
           setDeleteError(failure)
           setDeleteUnknown(true)
@@ -332,7 +333,7 @@ function Comments({
     location = useLocation(),
     feedback = useFeedback(),
     key = ['comments', id]
-  const query = usePages<Comment>(key, `/posts/${id}/comments`)
+  const query = usePages<Comment>(key, `/posts/${id}/comments`, 'optional')
   const {
     content,
     setContent,

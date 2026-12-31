@@ -13,6 +13,7 @@ import (
 	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/outbox"
+	"gopulse/internal/viewer"
 )
 
 // erDupEntry 是 MySQL 唯一索引冲突的错误号。
@@ -54,17 +55,24 @@ func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
-// TargetAuthor 校验帖子可见性并返回作者 ID。
+// TargetAuthor 校验帖子对当前浏览者可见并返回作者 ID。
 //
-// 帖子不存在、已删除与作者行缺失都返回 ErrNotFound；作者被禁用不影响其帖子的可互动性。
+// 帖子不存在、已删除、作者行缺失或双方存在任一方向拉黑关系都返回 ErrNotFound；
+// 作者被禁用不影响其帖子的可互动性。屏蔽不隐藏帖子详情，也不阻止互动。
 // 预检不持锁，事务内的计数更新会再次通过 status = 0 复查。
 func (r *Repository) TargetAuthor(ctx context.Context, postID int64) (int64, error) {
+	viewerID := viewer.ID(ctx)
 	var authorID int64
 	err := r.db.QueryRowContext(ctx, `
 		SELECT p.user_id
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.id = ? AND p.status = 0 AND u.status <> 2`, postID).Scan(&authorID)
+		WHERE p.id = ? AND p.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )`, postID, viewerID, viewerID).Scan(&authorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -151,17 +159,27 @@ func (r *Repository) CreateComment(ctx context.Context, c *Comment, ev *outbox.E
 }
 
 // ListComments 按评论 ID 正序返回可见评论，最多返回 limit 条。
-// 作者行缺失的评论不返回；帖子可见性由调用方预检。
+// 作者行缺失、与浏览者存在拉黑关系或被浏览者屏蔽的评论不返回；帖子可见性由调用方预检。
 func (r *Repository) ListComments(ctx context.Context, postID, cursor int64, limit int) ([]CommentItem, error) {
+	viewerID := viewer.ID(ctx)
 	var query strings.Builder
 	query.WriteString(`
 		SELECT ` + commentColumns + `, ` + authorColumns + `
 		FROM comments c
 		JOIN users u ON u.id = c.user_id
-		WHERE c.post_id = ? AND c.status = 0 AND u.status <> 2`)
+		WHERE c.post_id = ? AND c.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = c.user_id)
+			   OR (b.blocker_id = c.user_id AND b.blocked_id = ?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = ? AND m.muted_id = c.user_id
+		  )`)
 
-	args := make([]any, 0, 3)
-	args = append(args, postID)
+	args := make([]any, 0, 6)
+	args = append(args, postID, viewerID, viewerID, viewerID)
 	// 只拼接固定片段，用户输入全部通过参数传递；第一页不拼接游标条件。
 	if cursor != 0 {
 		query.WriteString(" AND c.id > ?")
@@ -313,6 +331,7 @@ func (r *Repository) removeRelation(
 }
 
 // listPosts 按关系 ID 倒序返回帖子，查询走 idx_user(user_id, id)。
+// 与当前用户存在拉黑关系或被当前用户屏蔽的作者，其帖子不出现在列表中。
 func (r *Repository) listPosts(
 	ctx context.Context, table relationTable, userID, cursor int64, limit int,
 ) ([]PostItem, error) {
@@ -322,10 +341,19 @@ func (r *Repository) listPosts(
 		FROM ` + string(table) + ` l
 		JOIN posts p ON p.id = l.post_id
 		JOIN users u ON u.id = p.user_id
-		WHERE l.user_id = ? AND p.status = 0 AND u.status <> 2`)
+		WHERE l.user_id = ? AND p.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+			   OR (b.blocker_id = u.id AND b.blocked_id = ?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = ? AND m.muted_id = u.id
+		  )`)
 
-	args := make([]any, 0, 3)
-	args = append(args, userID)
+	args := make([]any, 0, 6)
+	args = append(args, userID, userID, userID, userID)
 	if cursor != 0 {
 		query.WriteString(" AND l.id < ?")
 		args = append(args, cursor)

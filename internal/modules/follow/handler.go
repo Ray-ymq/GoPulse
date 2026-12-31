@@ -29,7 +29,12 @@ func (h *Handler) Follow(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	response.OK(c, followState{Following: true})
+	state, err := h.svc.State(c.Request.Context(), identity.UserID, targetID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, newFollowState(state))
 }
 
 // Unfollow 处理 DELETE /api/v1/users/:userId/follow，幂等。
@@ -42,7 +47,13 @@ func (h *Handler) Unfollow(c *gin.Context) {
 		h.fail(c, err)
 		return
 	}
-	response.OK(c, followState{Following: false})
+	state, err := h.svc.State(c.Request.Context(), identity.UserID, targetID)
+	if err != nil {
+		// 取关已成功；目标不可见或状态读取失败时仍按幂等成功返回基础状态。
+		response.OK(c, followState{Following: false})
+		return
+	}
+	response.OK(c, newFollowState(state))
 }
 
 // Following 处理 GET /api/v1/users/:userId/follow，返回当前用户是否已关注目标用户。
@@ -51,12 +62,12 @@ func (h *Handler) Following(c *gin.Context) {
 	if !ok {
 		return
 	}
-	following, err := h.svc.Following(c.Request.Context(), identity.UserID, targetID)
+	state, err := h.svc.State(c.Request.Context(), identity.UserID, targetID)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	response.OK(c, followState{Following: following})
+	response.OK(c, newFollowState(state))
 }
 
 // resolve 读取鉴权身份与路径中的目标用户 ID，失败时已写入响应。
@@ -84,6 +95,10 @@ func (h *Handler) fail(c *gin.Context, err error) {
 		response.Fail(c, response.ErrBadRequest.WithMessage(validation.Message))
 	case errors.Is(err, ErrNotFound):
 		response.Fail(c, response.ErrNotFound.WithMessage("用户不存在"))
+	case errors.Is(err, ErrBlocked):
+		response.Fail(c, response.ErrForbidden.WithMessage("无法关注该用户"))
+	case errors.Is(err, ErrAccountChanged):
+		response.Fail(c, response.ErrUnauthorized)
 	case errors.Is(err, ErrUnavailable):
 		response.Fail(c, response.ErrUnavailable.WithCause(err))
 	default:
@@ -91,7 +106,13 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	}
 }
 
-// followState 是关注与取关的成功响应，本次不返回计数。
+// followState 是关注与取关的成功响应：除当前关注状态外同时返回被关注与互关标识。
 type followState struct {
-	Following bool `json:"following"`
+	Following  bool `json:"following"`
+	FollowedBy bool `json:"followed_by"`
+	Mutual     bool `json:"mutual"`
+}
+
+func newFollowState(state RelationState) followState {
+	return followState{Following: state.Following, FollowedBy: state.FollowedBy, Mutual: state.Mutual}
 }

@@ -40,6 +40,8 @@ const (
 	MaxNotificationPageLimit = 100
 	// MaxInteractionPageLimit 是评论列表、我赞过与我收藏单页条数的硬上限。
 	MaxInteractionPageLimit = 100
+	// MaxRelationPageLimit 是关系扩展列表单页条数的硬上限。
+	MaxRelationPageLimit = 100
 	// MaxFeedPageLimit 是 Feed 列表单页条数的硬上限。
 	MaxFeedPageLimit = 100
 	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
@@ -83,6 +85,7 @@ type Config struct {
 	Post         PostConfig         `mapstructure:"post"`
 	Media        MediaConfig        `mapstructure:"media"`
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
+	Relation     RelationConfig     `mapstructure:"relation"`
 	Hot          HotConfig          `mapstructure:"hot"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
@@ -256,6 +259,19 @@ type InteractionConfig struct {
 
 // InteractionPageConfig 是评论列表、我赞过与我收藏的游标分页参数。
 type InteractionPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// RelationConfig 是关系扩展接口的参数。
+type RelationConfig struct {
+	Page RelationPageConfig `mapstructure:"page"`
+}
+
+// RelationPageConfig 是好友、好友分组、好友申请、拉黑与屏蔽列表的分页参数。
+type RelationPageConfig struct {
 	// DefaultLimit 是省略 limit 时返回的条数。
 	DefaultLimit int `mapstructure:"default_limit"`
 	// MaxLimit 是客户端可请求的最大条数。
@@ -648,6 +664,19 @@ func (c *Config) Validate() error {
 	if c.Interaction.Page.MaxLimit > MaxInteractionPageLimit {
 		add("interaction.page.max_limit 不能超过 %d，当前为 %d",
 			MaxInteractionPageLimit, c.Interaction.Page.MaxLimit)
+	}
+
+	// 关系扩展参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Relation.Page.DefaultLimit < 1 {
+		add("relation.page.default_limit 至少为 1，当前为 %d", c.Relation.Page.DefaultLimit)
+	}
+	if c.Relation.Page.MaxLimit < c.Relation.Page.DefaultLimit {
+		add("relation.page.max_limit 不能小于 relation.page.default_limit（%d），当前为 %d",
+			c.Relation.Page.DefaultLimit, c.Relation.Page.MaxLimit)
+	}
+	if c.Relation.Page.MaxLimit > MaxRelationPageLimit {
+		add("relation.page.max_limit 不能超过 %d，当前为 %d",
+			MaxRelationPageLimit, c.Relation.Page.MaxLimit)
 	}
 
 	// 热榜参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
@@ -1108,6 +1137,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("interaction.max_body_bytes", 16384)
 	v.SetDefault("interaction.page.default_limit", 20)
 	v.SetDefault("interaction.page.max_limit", 50)
+
+	v.SetDefault("relation.page.default_limit", 20)
+	v.SetDefault("relation.page.max_limit", 50)
 
 	v.SetDefault("hot.page.default_limit", 20)
 	v.SetDefault("hot.page.max_limit", 50)

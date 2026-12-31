@@ -10,6 +10,7 @@ import (
 
 	"gopulse/internal/modules/media"
 	"gopulse/internal/outbox"
+	"gopulse/internal/viewer"
 )
 
 // postColumns 是读取帖子时的固定列顺序，不使用 SELECT *。
@@ -210,12 +211,19 @@ func (r *Repository) Delete(ctx context.Context, actorID int64, authVersion uint
 }
 
 // FindByID 读取可见帖子及其作者和图片。
+// 当前浏览者与作者存在任一方向拉黑关系时按不存在处理；屏蔽不影响直接读取详情。
 func (r *Repository) FindByID(ctx context.Context, postID int64) (*Item, error) {
+	viewerID := viewer.ID(ctx)
 	row := r.db.QueryRowContext(ctx, `
 		SELECT `+postColumns+`, `+authorColumns+`
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.id = ? AND p.status = 0 AND u.status <> 2`, postID)
+		WHERE p.id = ? AND p.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )`, postID, viewerID, viewerID)
 
 	item, err := scanItem(row)
 	if err != nil {
@@ -230,15 +238,31 @@ func (r *Repository) FindByID(ctx context.Context, postID int64) (*Item, error) 
 }
 
 // List 按帖子 ID 倒序返回可见帖子，最多返回 params.Limit 条。
+// 全局列表同时隐藏与浏览者存在拉黑关系或被浏览者屏蔽的作者；按作者列表只应用拉黑过滤。
 func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error) {
+	viewerID := viewer.ID(ctx)
 	var query strings.Builder
 	query.WriteString(`
 		SELECT ` + postColumns + `, ` + authorColumns + `
 		FROM posts p
 		JOIN users u ON u.id = p.user_id
-		WHERE p.status = 0 AND u.status <> 2`)
+		WHERE p.status = 0 AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+			   OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+		  )`)
 
-	args := make([]any, 0, 3)
+	args := make([]any, 0, 6)
+	args = append(args, viewerID, viewerID)
+	if params.AuthorID == 0 {
+		query.WriteString(`
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_mutes m
+			WHERE m.muter_id = ? AND m.muted_id = p.user_id
+		  )`)
+		args = append(args, viewerID)
+	}
 	if params.AuthorID != 0 {
 		query.WriteString(" AND p.user_id = ?")
 		args = append(args, params.AuthorID)
@@ -306,10 +330,18 @@ func (r *Repository) FindAuthor(ctx context.Context, userID int64) (*Author, err
 	return &a, nil
 }
 
-// UserExists 用一次主键查询确认用户存在且未注销。
+// UserExists 用一次主键查询确认用户存在、未注销且未被当前浏览者拉黑。
 func (r *Repository) UserExists(ctx context.Context, userID int64) (bool, error) {
+	viewerID := viewer.ID(ctx)
 	var found int
-	err := r.db.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id = ? AND status <> 2", userID).Scan(&found)
+	err := r.db.QueryRowContext(ctx, `
+		SELECT 1 FROM users u
+		WHERE u.id = ? AND u.status <> 2
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_blocks b
+			WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+			   OR (b.blocker_id = u.id AND b.blocked_id = ?)
+		  )`, userID, viewerID, viewerID).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

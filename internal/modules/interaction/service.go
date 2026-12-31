@@ -11,6 +11,7 @@ import (
 	"gopulse/internal/config"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/outbox"
+	"gopulse/internal/viewer"
 )
 
 // Store 是 Service 依赖的互动存储能力，便于替换实现与测试。
@@ -68,7 +69,7 @@ func NewService(opts Options) *Service {
 // Like 点赞。重复点赞是幂等的：不新增关系、不重复写事件、计数不变。
 // 点赞自己的帖子允许，但不产生通知事件。
 func (s *Service) Like(ctx context.Context, actorID, postID int64) (*LikeState, error) {
-	authorID, err := s.targetAuthor(ctx, postID)
+	authorID, err := s.targetAuthor(ctx, actorID, postID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +124,7 @@ func (s *Service) Unlike(ctx context.Context, actorID, postID int64) (*LikeState
 
 // Collect 收藏。重复收藏是幂等的：不新增关系、计数不变，且从不写事件。
 func (s *Service) Collect(ctx context.Context, actorID, postID int64) (*CollectState, error) {
-	if _, err := s.targetAuthor(ctx, postID); err != nil {
+	if _, err := s.targetAuthor(ctx, actorID, postID); err != nil {
 		return nil, err
 	}
 
@@ -163,7 +164,7 @@ func (s *Service) Uncollect(ctx context.Context, actorID, postID int64) (*Collec
 
 // State 返回当前用户对单帖的点赞与收藏状态。帖子不可见时返回 ErrNotFound。
 func (s *Service) State(ctx context.Context, actorID, postID int64) (*State, error) {
-	if _, err := s.targetAuthor(ctx, postID); err != nil {
+	if _, err := s.targetAuthor(ctx, actorID, postID); err != nil {
 		return nil, err
 	}
 
@@ -185,7 +186,7 @@ func (s *Service) CreateComment(ctx context.Context, actorID, postID int64, in C
 		return nil, err
 	}
 
-	postAuthorID, err := s.targetAuthor(ctx, postID)
+	postAuthorID, err := s.targetAuthor(ctx, actorID, postID)
 	if err != nil {
 		return nil, err
 	}
@@ -245,8 +246,11 @@ func (s *Service) ListComments(ctx context.Context, postID int64, in ListInput) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.targetAuthor(ctx, postID); err != nil {
-		return nil, err
+	if _, err := s.repo.TargetAuthor(ctx, postID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 
 	// 多取一条判断是否还有下一页，返回 limit 条时丢弃多出的那条。
@@ -301,9 +305,10 @@ func (s *Service) listPosts(
 	return page, nil
 }
 
-// targetAuthor 校验目标帖子并返回作者 ID，把依赖故障统一映射为 ErrUnavailable。
-func (s *Service) targetAuthor(ctx context.Context, postID int64) (int64, error) {
-	authorID, err := s.repo.TargetAuthor(ctx, postID)
+// targetAuthor 校验目标帖子对当前操作者可见并返回作者 ID，把依赖故障统一映射为 ErrUnavailable。
+// 操作者 ID 写入上下文，供仓储应用拉黑关系过滤。
+func (s *Service) targetAuthor(ctx context.Context, actorID, postID int64) (int64, error) {
+	authorID, err := s.repo.TargetAuthor(viewer.WithID(ctx, actorID), postID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return 0, ErrNotFound

@@ -57,6 +57,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           predicate: (query) =>
             query.queryKey[0] === 'session' && query.queryKey[1] !== epoch,
         })
+        // 公开读接口会按当前登录态过滤拉黑/屏蔽内容并返回关系标识，切换账号后需重新获取。
+        void queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey[0] !== 'session',
+        })
       }),
     [],
   )

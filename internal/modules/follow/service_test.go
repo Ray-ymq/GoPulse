@@ -19,10 +19,12 @@ type fakeStore struct {
 	follows  map[[2]int64]Follow
 	events   []outbox.Event
 
-	createErr error
-	deleteErr error
-	statusErr error
-	existsErr error
+	createErr  error
+	deleteErr  error
+	statusErr  error
+	existsErr  error
+	blockedErr error
+	blocked    map[[2]int64]bool
 
 	createCalls int
 	deleteCalls int
@@ -86,6 +88,18 @@ func (f *fakeStore) Exists(_ context.Context, followerID, followeeID int64) (boo
 	}
 	_, ok := f.follows[[2]int64{followerID, followeeID}]
 	return ok, nil
+}
+
+func (f *fakeStore) Blocked(_ context.Context, a, b int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blockedErr != nil {
+		return false, f.blockedErr
+	}
+	if f.blocked == nil {
+		return false, nil
+	}
+	return f.blocked[[2]int64{a, b}], nil
 }
 
 func newTestService(t *testing.T, mutate ...func(*fakeStore)) (*Service, *fakeStore) {
@@ -403,5 +417,30 @@ func TestFailedFollowWriteDoesNotInvalidate(t *testing.T) {
 	}
 	if len(invalidator.calls) != 0 {
 		t.Fatalf("写库失败不应清理缓存，实际 %v", invalidator.calls)
+	}
+}
+
+func TestStateReportsMutualAndBlocked(t *testing.T) {
+	svc, store := newTestService(t)
+	ctx := context.Background()
+	store.follows[[2]int64{7, 8}] = Follow{ID: 1, FollowerID: 7, FolloweeID: 8}
+	store.follows[[2]int64{8, 7}] = Follow{ID: 2, FollowerID: 8, FolloweeID: 7}
+
+	state, err := svc.State(ctx, 7, 8)
+	if err != nil || !state.Following || !state.FollowedBy || !state.Mutual {
+		t.Fatalf("State = %+v, err=%v; want mutual", state, err)
+	}
+
+	store.blocked = map[[2]int64]bool{{7, 8}: true}
+	if _, err := svc.State(ctx, 7, 8); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("拉黑后 State 错误 = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.Following(ctx, 7, 8); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("拉黑后 Following 错误 = %v, want ErrNotFound", err)
+	}
+	store.blocked = nil
+	store.createErr = ErrBlocked
+	if err := svc.Follow(ctx, 7, 8); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("拉黑后关注错误 = %v, want ErrBlocked", err)
 	}
 }

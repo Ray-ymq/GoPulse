@@ -51,11 +51,13 @@ export async function request<T>(
     method?: string
     body?: unknown
     signal?: AbortSignal
-    auth?: boolean
+    // true 要求登录；'optional' 仅在已登录时附带 Token，不因 401 清除登录态。
+    auth?: boolean | 'optional'
     guard?: boolean
   } = {},
 ): Promise<T> {
   const snapshot = session.get()
+  const sendsAuth = options.auth === true || options.auth === 'optional'
   try {
     const response = await http.request<{ data: T }>({
       url: path,
@@ -63,19 +65,19 @@ export async function request<T>(
       data: options.body,
       signal: options.signal,
       headers:
-        options.auth && snapshot.accessToken
+        sendsAuth && snapshot.accessToken
           ? { Authorization: `Bearer ${snapshot.accessToken}` }
           : undefined,
     })
-    if ((options.auth || options.guard) && !session.owns(snapshot))
+    if ((sendsAuth || options.guard) && !session.owns(snapshot))
       throw new StaleSessionError()
     return response.data.data
   } catch (error) {
-    if ((options.auth || options.guard) && !session.owns(snapshot))
+    if ((sendsAuth || options.guard) && !session.owns(snapshot))
       throw new StaleSessionError()
     if (!axios.isAxiosError(error) || axios.isCancel(error)) throw error
     const status = error.response?.status ?? 0
-    if (status === 401 && options.auth && snapshot.accessToken)
+    if (status === 401 && options.auth === true && snapshot.accessToken)
       session.replace(undefined, true, 'unauthorized')
     const seconds = Number(error.response?.headers['retry-after'])
     throw new ApiError(

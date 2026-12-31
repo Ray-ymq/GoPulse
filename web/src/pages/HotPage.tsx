@@ -11,7 +11,8 @@ import { exactTime, scrollMainToTop, time } from '../lib/utils'
 export default function HotPage() {
   const query = useQuery({
     queryKey: ['hot'],
-    queryFn: ({ signal }) => request<{ items: Post[] }>('/hot', { signal }),
+    queryFn: ({ signal }) =>
+      request<{ items: Post[] }>('/hot', { signal, auth: 'optional' }),
     retry: false,
   })
   const items = query.data?.items ?? []

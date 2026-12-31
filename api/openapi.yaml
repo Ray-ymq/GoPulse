@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: |
     GoPulse 社交社区平台接口定义。当前包含基础检查、账号、公开用户主页、帖子、关注与关注状态、
-    帖子图片、互动、热榜、通知与 Feed 接口。
+    关系扩展（拉黑、屏蔽、互关好友分组与好友申请）、帖子图片、互动、热榜、通知与 Feed 接口。
   contact:
     name: GoPulse
 servers:
@@ -23,6 +23,8 @@ tags:
     description: 发帖、帖子详情与列表
   - name: follow
     description: 关注、取关与关注状态
+  - name: relation
+    description: 拉黑、屏蔽、互关好友分组与好友申请
   - name: interaction
     description: 点赞、收藏、评论与我赞过/我收藏
   - name: notification
@@ -726,6 +728,558 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/relation:
+    get:
+      tags: [relation]
+      summary: 查询关系摘要
+      description: |
+        返回当前用户对目标用户的关注、被关注、互关、屏蔽、好友申请与好友分组状态。
+        目标不存在、非正常或双方存在任一方向拉黑关系时返回 `404`；不能查询自己（`400`）。
+      operationId: getRelationSummary
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 关系摘要
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelationSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/block:
+    put:
+      tags: [relation]
+      summary: 拉黑用户
+      description: |
+        幂等拉黑。同一事务内解除双方关注、移除双方好友分组归属并取消双方待处理好友申请；
+        重复拉黑返回成功且不重复清理。不能拉黑自己（`400`）；目标不存在或非正常返回 `404`。
+        拉黑后双方无法查看对方主页、关注或互动，也无法发送好友申请。
+      operationId: blockUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已拉黑
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [relation]
+      summary: 解除拉黑
+      description: 幂等解除当前用户对目标的拉黑，不校验目标状态，不恢复关注、好友分组或好友申请。
+      operationId: unblockUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已解除拉黑
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/mute:
+    put:
+      tags: [relation]
+      summary: 屏蔽用户
+      description: |
+        单向屏蔽并幂等。屏蔽后对方内容与通知从当前用户的全局帖子列表、Feed、热榜、评论区、
+        通知列表和未读数中隐藏；对方主页与帖子详情仍可直接访问，关注与好友关系不变。
+      operationId: muteUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已屏蔽
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MuteStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [relation]
+      summary: 解除屏蔽
+      description: 幂等解除当前用户对目标的屏蔽，不校验目标状态。
+      operationId: unmuteUser
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已解除屏蔽
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MuteStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/blocks:
+    get:
+      tags: [relation]
+      summary: 我的拉黑列表
+      description: 按拉黑关系 ID 倒序分页返回当前用户拉黑的正常账号。
+      operationId: listBlocks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 拉黑列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelationEntryPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/mutes:
+    get:
+      tags: [relation]
+      summary: 我的屏蔽列表
+      description: 按屏蔽关系 ID 倒序分页返回当前用户屏蔽的正常账号。
+      operationId: listMutes
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 屏蔽列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelationEntryPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friends:
+    get:
+      tags: [relation]
+      summary: 我的互关好友
+      description: |
+        返回当前用户的互关好友及所属分组，按好友用户 ID 倒序分页。
+        可选 `group_id` 筛选某个分组，或 `ungrouped=true` 筛选未分组好友；两者不能同时使用。
+      operationId: listFriends
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: group_id
+          in: query
+          required: false
+          description: 好友分组 ID，必须属于当前用户；不存在返回 `404`
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]*$'
+        - name: ungrouped
+          in: query
+          required: false
+          description: 为 `true` 时只返回未分组好友
+          schema:
+            type: string
+            enum: ['true', 'false']
+      responses:
+        '200':
+          description: 好友列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-groups:
+    get:
+      tags: [relation]
+      summary: 我的好友分组
+      description: 返回当前用户的全部分组（含成员数）与未分组好友数；最多 20 个分组。
+      operationId: listFriendGroups
+      responses:
+        '200':
+          description: 分组列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendGroupListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [relation]
+      summary: 创建好友分组
+      description: |
+        请求体只允许 `name`：去除首尾空白后 1～16 个 Unicode 码点，不允许控制字符。
+        同一用户下分组名称唯一；最多创建 20 个分组，超出返回 `409`。
+      operationId: createFriendGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FriendGroupNameRequest'
+      responses:
+        '200':
+          description: 已创建
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendGroupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-groups/{groupId}:
+    patch:
+      tags: [relation]
+      summary: 重命名好友分组
+      description: 分组必须属于当前用户；名称规则与创建一致，重名返回 `409`。
+      operationId: renameFriendGroup
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FriendGroupNameRequest'
+      responses:
+        '200':
+          description: 已重命名
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendGroupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [relation]
+      summary: 删除好友分组
+      description: 删除分组并解除成员归属，组内好友回到未分组，好友关系不受影响。
+      operationId: deleteFriendGroup
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 已删除
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-groups/{groupId}/members/{userId}:
+    put:
+      tags: [relation]
+      summary: 设置好友分组
+      description: |
+        将互关好友放入指定分组；好友已在其他分组时移动过去，已在当前分组时幂等。
+        只能将互关好友加入分组，非好友返回 `409`。
+      operationId: assignFriendGroupMember
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已设置
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendGroupAssignedResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [relation]
+      summary: 移出好友分组
+      description: 将好友移出指定分组，回到未分组；关系不存在也返回成功。
+      operationId: removeFriendGroupMember
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已移出
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemovedStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/{userId}/friend-requests:
+    post:
+      tags: [relation]
+      summary: 发送好友申请
+      description: |
+        向目标用户发送好友申请，无请求体。同一方向已有待处理申请时幂等返回该申请；
+        反方向已有待处理申请返回 `409`；已经互关返回 `409`；双方存在拉黑关系返回 `403`。
+        接受后双方建立双向关注（补齐缺失的关注边并写入 `follow_created` 事件）。
+      operationId: sendFriendRequest
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 申请详情
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendRequestItemResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-requests:
+    get:
+      tags: [relation]
+      summary: 待处理好友申请列表
+      description: |
+        按申请 ID 倒序分页返回当前用户待处理的好友申请。`direction` 为 `incoming`（默认，收到的）
+        或 `outgoing`（发出的）。
+      operationId: listFriendRequests
+      parameters:
+        - name: direction
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [incoming, outgoing]
+            default: incoming
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 好友申请列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendRequestPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-requests/{requestId}/accept:
+    post:
+      tags: [relation]
+      summary: 接受好友申请
+      description: 只有接收人可以接受待处理申请；接受后双方互相关注。无权处理返回 `403`，已处理返回 `409`。
+      operationId: acceptFriendRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 已接受
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendRequestStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-requests/{requestId}/reject:
+    post:
+      tags: [relation]
+      summary: 拒绝好友申请
+      description: 只有接收人可以拒绝待处理申请；拒绝后对方可重新申请。
+      operationId: rejectFriendRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 已拒绝
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendRequestStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/users/me/friend-requests/{requestId}:
+    delete:
+      tags: [relation]
+      summary: 撤回好友申请
+      description: 只有申请人可以撤回待处理申请；已处理返回 `409`。
+      operationId: cancelFriendRequest
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 已撤回
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendRequestStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/posts/{postId}/like:
@@ -1848,6 +2402,22 @@ components:
         type: string
         pattern: '^[1-9][0-9]*$'
         examples: ['2131807509009141760']
+    GroupId:
+      name: groupId
+      in: path
+      required: true
+      description: 好友分组 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      description: 好友申请 ID，必须是正十进制整数，不接受符号、空白与前导零
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
     Cursor:
       name: cursor
       in: query
@@ -2577,12 +3147,18 @@ components:
               $ref: '#/components/schemas/PostPage'
     FollowState:
       type: object
-      description: 关注、取关与关注状态查询的响应。不返回关注计数。
-      required: [following]
+      description: 关注、取关与关注状态查询的响应。不返回关注计数；mutual 为 true 时表示互相关注（好友）。
+      required: [following, followed_by, mutual]
       properties:
         following:
           type: boolean
           description: 已关注为 true，未关注或取关后为 false
+        followed_by:
+          type: boolean
+          description: 对方是否关注当前用户
+        mutual:
+          type: boolean
+          description: 是否互相关注（following && followed_by）
     FollowStateResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'
@@ -2591,6 +3167,282 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/FollowState'
+    RelationUser:
+      type: object
+      required: [id, username, nickname, avatar_url]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        nickname:
+          type: string
+        avatar_url:
+          type: string
+    GroupRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    RelationSummary:
+      type: object
+      required: [user, following, followed_by, mutual, muted, friend_status, friend_request_id, group]
+      properties:
+        user:
+          $ref: '#/components/schemas/RelationUser'
+        following:
+          type: boolean
+        followed_by:
+          type: boolean
+        mutual:
+          type: boolean
+        muted:
+          type: boolean
+        friend_status:
+          type: string
+          enum: [none, incoming, outgoing, friends]
+        friend_request_id:
+          type: string
+          nullable: true
+        group:
+          allOf:
+            - $ref: '#/components/schemas/GroupRef'
+          nullable: true
+    RelationSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/RelationSummary'
+    RelationEntry:
+      type: object
+      required: [user, created_at]
+      properties:
+        user:
+          $ref: '#/components/schemas/RelationUser'
+        created_at:
+          type: string
+          format: date-time
+    RelationEntryPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RelationEntry'
+        next_cursor:
+          type: string
+          nullable: true
+    RelationEntryPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/RelationEntryPage'
+    BlockStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [blocked]
+              properties:
+                blocked:
+                  type: boolean
+    MuteStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [muted]
+              properties:
+                muted:
+                  type: boolean
+    FriendGroup:
+      type: object
+      required: [id, name, member_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        member_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    FriendGroupNameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 去除首尾空白后 1～16 个 Unicode 码点，不允许控制字符
+    FriendGroupResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FriendGroup'
+    FriendGroupListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [items, ungrouped_count]
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FriendGroup'
+                ungrouped_count:
+                  type: integer
+                  minimum: 0
+    FriendItem:
+      type: object
+      required: [user, group]
+      properties:
+        user:
+          $ref: '#/components/schemas/RelationUser'
+        group:
+          allOf:
+            - $ref: '#/components/schemas/GroupRef'
+          nullable: true
+    FriendPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FriendItem'
+        next_cursor:
+          type: string
+          nullable: true
+    FriendPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FriendPage'
+    FriendRequestItem:
+      type: object
+      required: [id, user, direction, status, created_at]
+      properties:
+        id:
+          type: string
+        user:
+          $ref: '#/components/schemas/RelationUser'
+        direction:
+          type: string
+          enum: [incoming, outgoing]
+        status:
+          type: string
+          enum: [pending, accepted, rejected, cancelled]
+        created_at:
+          type: string
+          format: date-time
+    FriendRequestItemResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FriendRequestItem'
+    FriendRequestPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [items, next_cursor]
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FriendRequestItem'
+                next_cursor:
+                  type: string
+                  nullable: true
+    FriendRequestStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [accepted, rejected, cancelled]
+    DeletedStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [deleted]
+              properties:
+                deleted:
+                  type: boolean
+    RemovedStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [removed]
+              properties:
+                removed:
+                  type: boolean
+    FriendGroupAssignedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [assigned, group]
+              properties:
+                assigned:
+                  type: boolean
+                group:
+                  $ref: '#/components/schemas/GroupRef'
     LikeState:
       type: object
       description: 点赞状态与最新计数。不返回帖子对象，帖子由详情或列表提供。

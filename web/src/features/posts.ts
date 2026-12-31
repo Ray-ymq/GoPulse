@@ -5,14 +5,14 @@ import { queryClient } from '../app/queryClient'
 export function usePages<T>(
   key: readonly unknown[],
   path: string,
-  auth = false,
+  auth: boolean | 'optional' = false,
 ) {
   return useInfiniteQuery({
     queryKey: key,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       request<Page<T>>(
-        `${path}${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ''}`,
+        `${path}${pageParam ? `${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(pageParam)}` : ''}`,
         { signal, auth },
       ),
     getNextPageParam: (page) => page.next_cursor ?? undefined,

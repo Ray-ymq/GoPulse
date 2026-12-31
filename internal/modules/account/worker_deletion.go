@@ -214,7 +214,42 @@ func (w *DeletionWorker) cleanupUser(ctx context.Context, tx *sql.Tx, userID int
 			break
 		}
 	}
+	// 关系扩展数据：好友分组归属、分组、好友申请、拉黑与屏蔽。
+	if err := deleteUserRows(ctx, tx, "friend_group_members", "user_id = ? OR friend_id = ?", []any{userID, userID}, batch); err != nil {
+		return fmt.Errorf("删除注销好友分组归属: %w", err)
+	}
+	if err := deleteUserRows(ctx, tx, "friend_groups", "user_id = ?", []any{userID}, batch); err != nil {
+		return fmt.Errorf("删除注销好友分组: %w", err)
+	}
+	if err := deleteUserRows(ctx, tx, "friend_requests", "from_user_id = ? OR to_user_id = ?", []any{userID, userID}, batch); err != nil {
+		return fmt.Errorf("删除注销好友申请: %w", err)
+	}
+	if err := deleteUserRows(ctx, tx, "user_blocks", "blocker_id = ? OR blocked_id = ?", []any{userID, userID}, batch); err != nil {
+		return fmt.Errorf("删除注销拉黑关系: %w", err)
+	}
+	if err := deleteUserRows(ctx, tx, "user_mutes", "muter_id = ? OR muted_id = ?", []any{userID, userID}, batch); err != nil {
+		return fmt.Errorf("删除注销屏蔽关系: %w", err)
+	}
 	return nil
+}
+
+// deleteUserRows 按批删除注销账号的关系扩展行，表名与条件只来自本文件常量。
+func deleteUserRows(ctx context.Context, tx *sql.Tx, table, where string, args []any, batch int) error {
+	query := "DELETE FROM " + table + " WHERE " + where + " LIMIT ?"
+	deleteArgs := append(append([]any{}, args...), batch)
+	for {
+		result, err := tx.ExecContext(ctx, query, deleteArgs...)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected < int64(batch) {
+			return nil
+		}
+	}
 }
 
 func (w *DeletionWorker) cleanupRelations(ctx context.Context, tx *sql.Tx, table, countColumn string, userID int64, batch int) error {

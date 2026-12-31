@@ -21,6 +21,7 @@ const UserPage = lazy(() => import('./pages/UserPage'))
 const LikesPage = lazy(() => import('./pages/LikesPage'))
 const CollectsPage = lazy(() => import('./pages/CollectsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const RelationsPage = lazy(() => import('./pages/RelationsPage'))
 const CodeLoginPage = lazy(() => import('./pages/CodeLoginPage'))
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
 const LoginQrPage = lazy(() => import('./pages/LoginQrPage'))
@@ -53,6 +54,7 @@ function Root() {
       '/feed': '关注',
       '/hot': '热榜',
       '/notifications': '通知',
+      '/relations': '好友与关系',
       '/me/likes': '我赞过',
       '/me/collects': '我收藏',
       '/settings/profile': '资料',
@@ -130,6 +132,7 @@ export const router = createBrowserRouter([
               { path: 'settings/profile', element: <ProfilePage /> },
               { path: 'settings/security', element: <SecurityPage /> },
               { path: 'notifications', element: <NotificationsPage /> },
+              { path: 'relations', element: <RelationsPage /> },
             ],
           },
           { path: '*', element: <NotFoundPage /> },

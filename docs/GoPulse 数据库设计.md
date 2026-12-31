@@ -4,7 +4,7 @@
 
 ## 表总览
 
-当前迁移共 11 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+当前迁移共 16 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间；关系扩展新增 `user_blocks`、`user_mutes`、`friend_groups`、`friend_group_members` 与 `friend_requests`。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
 
 | 表名 | 作用 |
 |---|---|
@@ -19,6 +19,11 @@
 | `user_oauth_identities` | 第三方登录身份，不保存提供方令牌 |
 | `email_tasks` | 邮箱验证码投递任务 |
 | `post_images` | 帖子图片关联、待关联草稿与待清理文件 |
+| `user_blocks` | 拉黑关系（单向记录，效果双向） |
+| `user_mutes` | 屏蔽关系（单向隐藏内容与通知） |
+| `friend_groups` | 好友分组 |
+| `friend_group_members` | 好友与分组归属，每个好友最多属于一个分组 |
+| `friend_requests` | 好友申请及处理状态 |
 
 ## 1. users — 用户
 
@@ -367,7 +372,7 @@ CREATE TABLE email_tasks (
 ### 读取可见性与注销清理
 
 - OAuth 绑定和解绑均在事务内锁定账号行，并校验账号状态及预期 `auth_version`。绑定在校验后插入身份；解绑在同一事务内检查剩余登录方式并删除身份。密码重置、邮箱变更和注销对账号行的更新与这些操作互斥。
-- 所有公开读取以 `users.status <> 2` 隐藏已注销账号：帖子/评论作者、关注状态、互动列表、Feed、热榜、通知列表与未读数均按该条件过滤。基线中“禁用作者的历史帖子仍可见”的行为保持不变（只排除已注销）。
+- 所有公开读取以 `users.status <> 2` 隐藏已注销账号：帖子/评论作者、关注状态、互动列表、Feed、热榜、通知列表与未读数均按该条件过滤。基线中“禁用作者的历史帖子仍可见”的行为保持不变（只排除已注销）。关系扩展后，携带有效登录态的公开读取还会按当前浏览者过滤拉黑/屏蔽内容；匿名读取不应用这些个人关系过滤。
 - 通知写入要求触发者与接收者均为正常状态，避免清理后由延迟事件重新生成通知。
 - `account.deletion` worker 在事务内按批软删除该用户帖子/评论、删除关注/点赞/收藏/通知，并同步修正 `comment_count`、`like_count`、`collect_count`，完成后写入 `purged_at`；失败可重试且幂等。
 - Feed/热榜缓存中的旧候选由读取过滤和后续重建自然淘汰，不要求同步清空全部缓存。
@@ -407,3 +412,77 @@ CREATE TABLE post_images (
 - `posts` 仍只做软删除；删除帖子不会删除评论、点赞、收藏、计数和通知，也不写新的 outbox 事件。Feed/热榜缓存仍只保存 ID，读取时过滤 `posts.status = 0` 并加载当前图片。
 - 图片公开读取必须同时满足 `post_images.status = 1`、`posts.status = 0` 且作者未注销；待关联、待清理和删除后的图片对公开接口不可见。成功响应使用不可变 ID 的 `ETag` 与 `Cache-Control: private, no-cache`，条件请求也要先完成可见性查询。
 - 账号注销 worker 在清理事务内把该账号所有图片置为待清理，不访问文件系统；已注销账号的图片同样在公开读取时被过滤。`down` 迁移只删除表与列，磁盘文件需手动清理。
+
+## 14. 关系扩展（迁移 000004）
+
+`000004_relation_extensions` 新增 5 张关系表；互关（好友）继续由 `follows` 双向记录推导，不建立冗余好友表。`down` 会删除这 5 张表并丢失拉黑、屏蔽、好友分组与好友申请数据。
+
+```sql
+CREATE TABLE user_blocks (
+  id         BIGINT UNSIGNED NOT NULL,
+  blocker_id BIGINT UNSIGNED NOT NULL,
+  blocked_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3)     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_pair (blocker_id, blocked_id),
+  KEY idx_blocker (blocker_id, id),
+  KEY idx_blocked (blocked_id, blocker_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户拉黑关系';
+
+CREATE TABLE user_mutes (
+  id         BIGINT UNSIGNED NOT NULL,
+  muter_id   BIGINT UNSIGNED NOT NULL,
+  muted_id   BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3)     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_pair (muter_id, muted_id),
+  KEY idx_muter (muter_id, id),
+  KEY idx_muted (muted_id, muter_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户屏蔽关系';
+
+CREATE TABLE friend_groups (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL,
+  name       VARCHAR(32)     NOT NULL,
+  created_at DATETIME(3)     NOT NULL,
+  updated_at DATETIME(3)     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_name (user_id, name),
+  KEY idx_user (user_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='好友分组';
+
+CREATE TABLE friend_group_members (
+  user_id    BIGINT UNSIGNED NOT NULL,
+  friend_id  BIGINT UNSIGNED NOT NULL,
+  group_id   BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3)     NOT NULL,
+  PRIMARY KEY (user_id, friend_id),
+  KEY idx_group (group_id, friend_id),
+  KEY idx_owner_group (user_id, group_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='好友分组归属';
+
+CREATE TABLE friend_requests (
+  id           BIGINT UNSIGNED NOT NULL,
+  from_user_id BIGINT UNSIGNED NOT NULL,
+  to_user_id   BIGINT UNSIGNED NOT NULL,
+  status       TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  user_low     BIGINT UNSIGNED NOT NULL,
+  user_high    BIGINT UNSIGNED NOT NULL,
+  pending_flag TINYINT UNSIGNED GENERATED ALWAYS AS (IF(status = 0, 1, NULL)) STORED,
+  created_at   DATETIME(3)     NOT NULL,
+  updated_at   DATETIME(3)     NOT NULL,
+  handled_at   DATETIME(3)     NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_pending_pair (user_low, user_high, pending_flag),
+  KEY idx_to_status (to_user_id, status, id),
+  KEY idx_from_status (from_user_id, status, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='好友申请';
+```
+
+- `user_blocks` / `user_mutes`：`uk_pair` 防重复并支撑存在性判断；`idx_*` 支撑“我的列表”按关系 ID 倒序分页。拉黑记录是单向的，但读取过滤与写操作校验都检查两个方向；屏蔽只影响屏蔽发起人。
+- 拉黑事务按用户 ID 升序锁定双方账号行，写入 `user_blocks` 后删除双方关注关系、双方在彼此好友分组中的归属，并把双方待处理好友申请置为已取消（`status = 3`）。解除拉黑不恢复任何关系。
+- `friend_groups`：`uk_user_name(user_id, name)` 保证同一用户分组名唯一；名称去除首尾空白后 1～16 个码点，单个用户最多 20 个分组，由事务内计数与用户行锁保证。
+- `friend_group_members`：`(user_id, friend_id)` 为主键，一个好友最多属于一个分组；`user_id` 是分组所有者，`group_id` 必须属于同一所有者。分配时校验双方当前互关；取关、拉黑时同步删除双方分组归属，删除分组时只清除归属，不改变好友关系。
+- `friend_requests`：状态 0 待处理、1 已接受、2 已拒绝、3 已取消。`user_low` / `user_high` 保存无序用户对，`pending_flag` 仅在待处理时为 1，`uk_pending_pair` 保证同一对用户最多一条待处理申请（不区分方向），已处理记录不受唯一约束，可再次申请。接受申请在同一事务内补齐双向关注，只为实际新增的关注边写入 `follow_created` 事件；拒绝与撤回不写事件。
+- 关系写事务统一按用户 ID 升序锁定相关账号行（`FOR UPDATE`），与账号注销、关注、好友分组设置及通知写入（`FOR SHARE`）串行化。拉黑与接受好友申请提交成功后失效双方 Feed 缓存；屏蔽不失效缓存，读取时实时过滤。
+- 注销清理 worker 按批删除该用户的 `friend_group_members`、`friend_groups`、`friend_requests`、`user_blocks` 与 `user_mutes` 行。
