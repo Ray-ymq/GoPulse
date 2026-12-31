@@ -11,36 +11,50 @@ import (
 
 	"github.com/bwmarrin/snowflake"
 
+	"gopulse/internal/auth"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/outbox"
 )
+
+// authCtx 为 service 写操作注入操作者身份。
+func authCtx(userID int64) context.Context {
+	return auth.WithIdentity(context.Background(), auth.Identity{UserID: userID, JTI: "test"})
+}
 
 // fakeStore 是 Store 的内存实现，用于隔离 MySQL。
 type fakeStore struct {
 	mu sync.Mutex
 
-	authors  map[int64]post.Author
-	posts    map[int64]int64 // 帖子 ID → 作者 ID，只保存可见帖子
-	likes    map[[2]int64]Like
-	collects map[[2]int64]Collect
-	comments []Comment
-	events   []outbox.Event
+	authors      map[int64]post.Author
+	posts        map[int64]int64 // 帖子 ID → 作者 ID，只保存可见帖子
+	likes        map[[2]int64]Like
+	collects     map[[2]int64]Collect
+	commentLikes map[[2]int64]CommentLike
+	comments     []Comment
+	events       []outbox.Event
 
 	counts map[int64]*counts // 帖子 ID → 三个计数
 
-	targetErr  error
-	authorErr  error
-	likeErr    error
-	unlikeErr  error
-	collectErr error
-	commentErr error
-	listErr    error
-	stateErr   error
+	targetErr        error
+	authorErr        error
+	likeErr          error
+	unlikeErr        error
+	collectErr       error
+	commentErr       error
+	listErr          error
+	stateErr         error
+	commentTargetErr error
+	parentErr        error
+	listRepliesErr   error
+	likeCommentErr   error
+	unlikeCommentErr error
 
-	likeCalls    int
-	unlikeCalls  int
-	collectCalls int
-	commentCalls int
+	likeCalls         int
+	unlikeCalls       int
+	collectCalls      int
+	commentCalls      int
+	commentLikeCalls  int
+	unlikeCommentCall int
 }
 
 type counts struct {
@@ -54,11 +68,12 @@ func authorFor(id int64) post.Author {
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		authors:  map[int64]post.Author{},
-		posts:    map[int64]int64{},
-		likes:    map[[2]int64]Like{},
-		collects: map[[2]int64]Collect{},
-		counts:   map[int64]*counts{},
+		authors:      map[int64]post.Author{},
+		posts:        map[int64]int64{},
+		likes:        map[[2]int64]Like{},
+		collects:     map[[2]int64]Collect{},
+		commentLikes: map[[2]int64]CommentLike{},
+		counts:       map[int64]*counts{},
 	}
 }
 
@@ -177,23 +192,81 @@ func (f *fakeStore) Uncollect(_ context.Context, userID, postID int64) (int64, e
 	return c.collect, nil
 }
 
-func (f *fakeStore) CreateComment(_ context.Context, c *Comment, ev *outbox.Event) (int64, error) {
+func (f *fakeStore) ParentTarget(_ context.Context, postID, parentID int64) (*ParentTarget, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.parentErr != nil {
+		return nil, f.parentErr
+	}
+	for _, c := range f.comments {
+		if c.ID == parentID && c.PostID == postID && c.Status == StatusNormal {
+			return &ParentTarget{
+				ID:       c.ID,
+				RootID:   c.RootID,
+				AuthorID: c.AuthorID,
+				Author:   f.authors[c.AuthorID],
+			}, nil
+		}
+	}
+	return nil, ErrCommentNotFound
+}
+
+func (f *fakeStore) CommentTarget(_ context.Context, commentID int64) (*CommentTarget, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commentTargetErr != nil {
+		return nil, f.commentTargetErr
+	}
+	for _, c := range f.comments {
+		if c.ID == commentID && c.Status == StatusNormal {
+			postAuthorID, ok := f.posts[c.PostID]
+			if !ok {
+				break
+			}
+			return &CommentTarget{
+				PostID:       c.PostID,
+				PostAuthorID: postAuthorID,
+				AuthorID:     c.AuthorID,
+				RootID:       c.RootID,
+			}, nil
+		}
+	}
+	return nil, ErrCommentNotFound
+}
+
+func (f *fakeStore) CreateComment(_ context.Context, params CreateCommentParams) (*CreateCommentOutcome, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.commentCalls++
 	if f.commentErr != nil {
-		return 0, f.commentErr
+		return nil, f.commentErr
 	}
+	c := params.Comment
 	counter, ok := f.counts[c.PostID]
 	if !ok {
-		return 0, ErrNotFound
+		return nil, ErrNotFound
+	}
+	var rootReplyCount int64
+	if c.RootID != 0 {
+		found := false
+		for i := range f.comments {
+			if f.comments[i].ID == c.RootID && f.comments[i].RootID == 0 && f.comments[i].Status == StatusNormal {
+				f.comments[i].ReplyCount++
+				rootReplyCount = f.comments[i].ReplyCount
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, ErrCommentNotFound
+		}
 	}
 	f.comments = append(f.comments, *c)
 	counter.comment++
-	if ev != nil {
-		f.events = append(f.events, *ev)
+	if params.Event != nil {
+		f.events = append(f.events, *params.Event)
 	}
-	return counter.comment, nil
+	return &CreateCommentOutcome{CommentCount: counter.comment, RootReplyCount: rootReplyCount}, nil
 }
 
 func (f *fakeStore) ListComments(_ context.Context, postID, cursor int64, limit int) ([]CommentItem, error) {
@@ -204,16 +277,110 @@ func (f *fakeStore) ListComments(_ context.Context, postID, cursor int64, limit 
 	}
 	items := make([]CommentItem, 0, limit)
 	for _, c := range f.comments {
-		if c.PostID != postID || c.ID <= cursor {
+		if c.PostID != postID || c.RootID != 0 || c.ID <= cursor || c.Status != StatusNormal {
 			continue
 		}
-		items = append(items, CommentItem{Comment: c, Author: f.authors[c.AuthorID]})
+		item := CommentItem{Comment: c, Author: f.authors[c.AuthorID], PreviewReplies: []CommentItem{}}
+		for _, r := range f.comments {
+			if r.RootID == c.ID && r.Status == StatusNormal && len(item.PreviewReplies) < 2 {
+				item.PreviewReplies = append(item.PreviewReplies, CommentItem{
+					Comment: r, Author: f.authors[r.AuthorID], PreviewReplies: []CommentItem{},
+				})
+			}
+		}
+		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Comment.ID < items[j].Comment.ID })
 	if len(items) > limit {
 		items = items[:limit]
 	}
 	return items, nil
+}
+
+func (f *fakeStore) ListReplies(_ context.Context, postID, rootID, cursor int64, limit int) ([]CommentItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listRepliesErr != nil {
+		return nil, f.listRepliesErr
+	}
+	foundRoot := false
+	for _, c := range f.comments {
+		if c.ID == rootID && c.PostID == postID && c.RootID == 0 && c.Status == StatusNormal {
+			foundRoot = true
+			break
+		}
+	}
+	if !foundRoot {
+		return nil, ErrCommentNotFound
+	}
+	items := make([]CommentItem, 0, limit)
+	for _, c := range f.comments {
+		if c.PostID != postID || c.RootID != rootID || c.ID <= cursor || c.Status != StatusNormal {
+			continue
+		}
+		items = append(items, CommentItem{Comment: c, Author: f.authors[c.AuthorID], PreviewReplies: []CommentItem{}})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Comment.ID < items[j].Comment.ID })
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func (f *fakeStore) LikeComment(_ context.Context, like *CommentLike, ev *outbox.Event, _ uint64, target CommentTarget) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commentLikeCalls++
+	if f.likeCommentErr != nil {
+		return 0, f.likeCommentErr
+	}
+	var idx = -1
+	for i := range f.comments {
+		if f.comments[i].ID == like.CommentID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || f.comments[idx].Status != StatusNormal || f.comments[idx].PostID != target.PostID {
+		return 0, ErrCommentNotFound
+	}
+	key := [2]int64{like.UserID, like.CommentID}
+	if _, exists := f.commentLikes[key]; exists {
+		return f.comments[idx].LikeCount, errRelationExists
+	}
+	f.commentLikes[key] = *like
+	f.comments[idx].LikeCount++
+	if ev != nil {
+		f.events = append(f.events, *ev)
+	}
+	return f.comments[idx].LikeCount, nil
+}
+
+func (f *fakeStore) UnlikeComment(_ context.Context, userID, commentID int64, _ uint64) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unlikeCommentCall++
+	if f.unlikeCommentErr != nil {
+		return 0, f.unlikeCommentErr
+	}
+	idx := -1
+	for i := range f.comments {
+		if f.comments[i].ID == commentID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return 0, ErrCommentNotFound
+	}
+	key := [2]int64{userID, commentID}
+	if _, exists := f.commentLikes[key]; exists {
+		delete(f.commentLikes, key)
+		if f.comments[idx].LikeCount > 0 {
+			f.comments[idx].LikeCount--
+		}
+	}
+	return f.comments[idx].LikeCount, nil
 }
 
 func (f *fakeStore) State(_ context.Context, userID, postID int64) (bool, bool, error) {
@@ -497,7 +664,7 @@ func TestCreateCommentWritesRowCountAndEvent(t *testing.T) {
 	svc, store := newTestService(t)
 	content := "  第一条评论  "
 
-	result, err := svc.CreateComment(context.Background(), 7, 100, CreateCommentInput{Content: &content})
+	result, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content})
 	if err != nil {
 		t.Fatalf("发表评论失败: %v", err)
 	}
@@ -541,7 +708,7 @@ func TestCreateCommentSelfWritesNoEvent(t *testing.T) {
 	store.counts[200] = &counts{}
 	content := "自评"
 
-	if _, err := svc.CreateComment(context.Background(), 7, 200, CreateCommentInput{Content: &content}); err != nil {
+	if _, err := svc.CreateComment(authCtx(7), 200, CreateCommentInput{Content: &content}); err != nil {
 		t.Fatalf("评论自己的帖子应成功: %v", err)
 	}
 	if len(store.events) != 0 {
@@ -552,10 +719,9 @@ func TestCreateCommentSelfWritesNoEvent(t *testing.T) {
 func TestCreateCommentIsNotIdempotent(t *testing.T) {
 	svc, store := newTestService(t)
 	content := "重复提交"
-	ctx := context.Background()
 
 	for i := 0; i < 2; i++ {
-		if _, err := svc.CreateComment(ctx, 7, 100, CreateCommentInput{Content: &content}); err != nil {
+		if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content}); err != nil {
 			t.Fatalf("第 %d 次评论失败: %v", i+1, err)
 		}
 	}
@@ -569,7 +735,6 @@ func TestCreateCommentIsNotIdempotent(t *testing.T) {
 
 func TestCreateCommentRejectsInvalidInput(t *testing.T) {
 	svc, store := newTestService(t)
-	ctx := context.Background()
 
 	blank := "   "
 	tooLong := strings.Repeat("好", 1001)
@@ -583,7 +748,7 @@ func TestCreateCommentRejectsInvalidInput(t *testing.T) {
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
 			var validation *ValidationError
-			_, err := svc.CreateComment(ctx, 7, 100, CreateCommentInput{Content: content})
+			_, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: content})
 			if !errors.As(err, &validation) {
 				t.Fatalf("应返回 ValidationError，实际为 %v", err)
 			}
@@ -598,7 +763,7 @@ func TestCreateCommentRejectsInvisiblePost(t *testing.T) {
 	svc, store := newTestService(t)
 	content := "hi"
 
-	if _, err := svc.CreateComment(context.Background(), 7, 404, CreateCommentInput{Content: &content}); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.CreateComment(authCtx(7), 404, CreateCommentInput{Content: &content}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("应返回 ErrNotFound，实际为 %v", err)
 	}
 	if store.commentCalls != 0 {
@@ -613,7 +778,7 @@ func TestListCommentsPagination(t *testing.T) {
 	// 三条评论按 ID 正序。
 	for i := 0; i < 3; i++ {
 		content := "评论"
-		if _, err := svc.CreateComment(ctx, 7, 100, CreateCommentInput{Content: &content}); err != nil {
+		if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content}); err != nil {
 			t.Fatalf("发表评论失败: %v", err)
 		}
 	}
@@ -717,7 +882,7 @@ func TestServiceMapsStoreFailures(t *testing.T) {
 			func(s *Service) error { _, err := s.Collect(ctx, 7, 100); return err }},
 		{"评论写入失败", func(f *fakeStore) { f.commentErr = boom },
 			func(s *Service) error {
-				_, err := s.CreateComment(ctx, 7, 100, CreateCommentInput{Content: &content})
+				_, err := s.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content})
 				return err
 			}},
 		{"目标查询失败", func(f *fakeStore) { f.targetErr = boom },
@@ -737,6 +902,201 @@ func TestServiceMapsStoreFailures(t *testing.T) {
 	}
 }
 
+func TestCreateReplyWritesRootParentAndEvent(t *testing.T) {
+	svc, store := newTestService(t)
+	store.posts[200] = 8
+	store.counts[200] = &counts{}
+	rootContent := "楼层"
+	root, err := svc.CreateComment(authCtx(8), 100, CreateCommentInput{Content: &rootContent})
+	if err != nil {
+		t.Fatalf("创建一级评论失败: %v", err)
+	}
+	store.events = nil
+
+	parentID := formatID(root.Comment.Comment.ID)
+	content := "回复楼层"
+	reply, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content, ParentID: &parentID})
+	if err != nil {
+		t.Fatalf("创建回复失败: %v", err)
+	}
+	if reply.Comment.Comment.RootID != root.Comment.Comment.ID || reply.Comment.Comment.ParentID != root.Comment.Comment.ID {
+		t.Errorf("reply root/parent = %d/%d", reply.Comment.Comment.RootID, reply.Comment.Comment.ParentID)
+	}
+	if reply.Comment.Comment.ReplyToUserID != 8 || reply.Comment.ReplyTo == nil || reply.Comment.ReplyTo.ID != 8 {
+		t.Errorf("reply_to_user 未设置: %+v", reply.Comment.ReplyTo)
+	}
+	if reply.CommentCount != 2 || reply.Root == nil || reply.Root.ID != root.Comment.Comment.ID || reply.Root.ReplyCount != 1 {
+		t.Errorf("reply result = %+v", reply)
+	}
+	if len(store.events) != 1 || store.events[0].Type != outbox.TypeCommentReplyCreated {
+		t.Fatalf("events = %+v", store.events)
+	}
+	if store.events[0].ID == reply.Comment.Comment.ID {
+		t.Error("事件 ID 不得复用回复 ID")
+	}
+	payload, ok := store.events[0].Payload.(outbox.CommentReplyCreated)
+	if !ok {
+		t.Fatalf("payload 类型 = %T", store.events[0].Payload)
+	}
+	want := outbox.NewCommentReplyCreated(100, reply.Comment.Comment.ID, root.Comment.Comment.ID, root.Comment.Comment.ID, 7, 8)
+	if payload != want {
+		t.Errorf("payload = %+v, want %+v", payload, want)
+	}
+}
+
+func TestCreateReplySelfWritesNoEvent(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "自己的评论"
+	root, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.events = nil
+	parentID := formatID(root.Comment.Comment.ID)
+	replyContent := "自己回复自己"
+	if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &replyContent, ParentID: &parentID}); err != nil {
+		t.Fatalf("自回复应允许: %v", err)
+	}
+	if len(store.events) != 0 {
+		t.Errorf("自回复不应写事件: %+v", store.events)
+	}
+}
+
+func TestServiceCreateCommentRejectsInvalidParentID(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "hi"
+	for _, raw := range []string{"", "0", "01", "-1", "+1", " 1", "1 ", "abc", "1.0"} {
+		raw := raw
+		_, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content, ParentID: &raw})
+		var validation *ValidationError
+		if !errors.As(err, &validation) {
+			t.Errorf("parent_id=%q 应返回 ValidationError，实际 %v", raw, err)
+		}
+	}
+	if store.commentCalls != 0 {
+		t.Error("非法 parent_id 不应进入写事务")
+	}
+}
+
+func TestCreateCommentRequiresIdentityAndMapsAccountErrors(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "hi"
+	if _, err := svc.CreateComment(context.Background(), 100, CreateCommentInput{Content: &content}); !errors.Is(err, ErrAccountUnauthorized) {
+		t.Fatalf("缺少身份应返回 ErrAccountUnauthorized，实际 %v", err)
+	}
+	store.commentErr = ErrAccountUnauthorized
+	if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content}); !errors.Is(err, ErrAccountUnauthorized) {
+		t.Fatalf("应保留 ErrAccountUnauthorized，实际 %v", err)
+	}
+	store.commentErr = ErrAccountForbidden
+	if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content}); !errors.Is(err, ErrAccountForbidden) {
+		t.Fatalf("应保留 ErrAccountForbidden，实际 %v", err)
+	}
+}
+
+func TestLikeCommentIdempotentAndSelfNoEvent(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "评论"
+	root, err := svc.CreateComment(authCtx(8), 100, CreateCommentInput{Content: &content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.events = nil
+	commentID := root.Comment.Comment.ID
+
+	state, err := svc.LikeComment(authCtx(7), commentID)
+	if err != nil || !state.Liked || state.LikeCount != 1 {
+		t.Fatalf("LikeComment = %+v err=%v", state, err)
+	}
+	if len(store.events) != 1 || store.events[0].Type != outbox.TypeCommentLikeCreated {
+		t.Fatalf("events = %+v", store.events)
+	}
+	payload, ok := store.events[0].Payload.(outbox.CommentLikeCreated)
+	if !ok || payload.CommentID != formatID(commentID) || payload.RootID != "0" {
+		t.Errorf("payload = %+v", store.events[0].Payload)
+	}
+	// 重复点赞幂等。
+	state, err = svc.LikeComment(authCtx(7), commentID)
+	if err != nil || !state.Liked || state.LikeCount != 1 {
+		t.Fatalf("重复 LikeComment = %+v err=%v", state, err)
+	}
+	if len(store.events) != 1 {
+		t.Errorf("重复点赞不应写事件")
+	}
+	// 取消点赞幂等。
+	state, err = svc.UnlikeComment(authCtx(7), commentID)
+	if err != nil || state.Liked || state.LikeCount != 0 {
+		t.Fatalf("UnlikeComment = %+v err=%v", state, err)
+	}
+	// 点赞自己的评论不写事件。
+	store.events = nil
+	state, err = svc.LikeComment(authCtx(8), commentID)
+	if err != nil || !state.Liked || state.LikeCount != 1 {
+		t.Fatalf("自赞 = %+v err=%v", state, err)
+	}
+	if len(store.events) != 0 {
+		t.Error("自赞不应写事件")
+	}
+}
+
+func TestCommentLikeMapsErrors(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "评论"
+	root, err := svc.CreateComment(authCtx(8), 100, CreateCommentInput{Content: &content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.events = nil
+	commentID := root.Comment.Comment.ID
+
+	store.commentTargetErr = ErrCommentNotFound
+	if _, err := svc.LikeComment(authCtx(7), commentID); !errors.Is(err, ErrCommentNotFound) {
+		t.Fatalf("应返回 ErrCommentNotFound，实际 %v", err)
+	}
+	store.commentTargetErr = nil
+	store.likeCommentErr = ErrAccountForbidden
+	if _, err := svc.LikeComment(authCtx(7), commentID); !errors.Is(err, ErrAccountForbidden) {
+		t.Fatalf("应保留 ErrAccountForbidden，实际 %v", err)
+	}
+	store.likeCommentErr = nil
+	store.unlikeCommentErr = ErrAccountUnauthorized
+	if _, err := svc.UnlikeComment(authCtx(7), commentID); !errors.Is(err, ErrAccountUnauthorized) {
+		t.Fatalf("应保留 ErrAccountUnauthorized，实际 %v", err)
+	}
+	store.unlikeCommentErr = ErrCommentNotFound
+	if _, err := svc.UnlikeComment(authCtx(7), commentID); !errors.Is(err, ErrCommentNotFound) {
+		t.Fatalf("应返回 ErrCommentNotFound，实际 %v", err)
+	}
+}
+
+func TestListRepliesAndErrors(t *testing.T) {
+	svc, store := newTestService(t)
+	content := "楼层"
+	root, err := svc.CreateComment(authCtx(8), 100, CreateCommentInput{Content: &content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := formatID(root.Comment.Comment.ID)
+	replyContent := "回复"
+	if _, err := svc.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &replyContent, ParentID: &parentID}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.ListReplies(context.Background(), 100, root.Comment.Comment.ID, ListInput{})
+	if err != nil || len(page.Items) != 1 || page.NextCursor != nil {
+		t.Fatalf("ListReplies = %+v err=%v", page, err)
+	}
+	if _, err := svc.ListReplies(context.Background(), 100, 404, ListInput{}); !errors.Is(err, ErrCommentNotFound) {
+		t.Fatalf("楼层不存在应返回 ErrCommentNotFound，实际 %v", err)
+	}
+	if _, err := svc.ListReplies(context.Background(), 404, root.Comment.Comment.ID, ListInput{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("帖子不存在应返回 ErrNotFound，实际 %v", err)
+	}
+	store.listRepliesErr = errors.New("boom")
+	if _, err := svc.ListReplies(context.Background(), 100, root.Comment.Comment.ID, ListInput{}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("应映射为 ErrUnavailable，实际 %v", err)
+	}
+}
+
 func TestServicePropagatesCommitUncertain(t *testing.T) {
 	ctx := context.Background()
 	content := "hi"
@@ -752,7 +1112,7 @@ func TestServicePropagatesCommitUncertain(t *testing.T) {
 			func(s *Service) error { _, err := s.Unlike(ctx, 7, 100); return err }},
 		{"评论", func(f *fakeStore) { f.commentErr = ErrCommitUncertain },
 			func(s *Service) error {
-				_, err := s.CreateComment(ctx, 7, 100, CreateCommentInput{Content: &content})
+				_, err := s.CreateComment(authCtx(7), 100, CreateCommentInput{Content: &content})
 				return err
 			}},
 	}

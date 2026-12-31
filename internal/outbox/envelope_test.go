@@ -258,6 +258,87 @@ func TestDecodeCommentCreated(t *testing.T) {
 	}
 }
 
+func TestDecodeCommentReplyCreated(t *testing.T) {
+	valid := json.RawMessage(`{"post_id":"10","comment_id":"11","root_id":"12","parent_id":"13","actor_id":"1","receiver_id":"2"}`)
+	payload, err := DecodeCommentReplyCreated(valid)
+	if err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if payload.PostID != "10" || payload.CommentID != "11" || payload.RootID != "12" ||
+		payload.ParentID != "13" || payload.ActorID != "1" || payload.ReceiverID != "2" {
+		t.Errorf("payload = %+v", payload)
+	}
+	invalid := []string{
+		`{}`,
+		`{"post_id":"10","comment_id":"11","root_id":"12","parent_id":"13","actor_id":"1"}`,
+		`{"post_id":"10","comment_id":"11","root_id":"0","parent_id":"13","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"011","root_id":"12","parent_id":"13","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"11","root_id":"12","parent_id":"13","actor_id":"1","receiver_id":"2","extra":1}`,
+	}
+	for _, raw := range invalid {
+		if _, err := DecodeCommentReplyCreated(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s 应被拒绝", raw)
+		}
+	}
+}
+
+func TestDecodeCommentLikeCreated(t *testing.T) {
+	payload, err := DecodeCommentLikeCreated(
+		json.RawMessage(`{"post_id":"10","comment_id":"11","root_id":"0","actor_id":"1","receiver_id":"2"}`),
+	)
+	if err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if payload.RootID != "0" || payload.CommentID != "11" {
+		t.Errorf("payload = %+v", payload)
+	}
+	if _, err := DecodeCommentLikeCreated(
+		json.RawMessage(`{"post_id":"10","comment_id":"11","root_id":"12","actor_id":"1","receiver_id":"2"}`),
+	); err != nil {
+		t.Fatalf("回复点赞 payload 应可解码: %v", err)
+	}
+	invalid := []string{
+		`{}`,
+		`{"post_id":"10","comment_id":"11","root_id":"0","actor_id":"1"}`,
+		`{"post_id":"10","comment_id":"11","root_id":"00","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"11","root_id":"-1","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"0","comment_id":"11","root_id":"0","actor_id":"1","receiver_id":"2"}`,
+		`{"post_id":"10","comment_id":"11","root_id":"0","actor_id":"1","receiver_id":"2","extra":true}`,
+	}
+	for _, raw := range invalid {
+		if _, err := DecodeCommentLikeCreated(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s 应被拒绝", raw)
+		}
+	}
+}
+
+func TestNewCommentEventPayloadsFormatIDs(t *testing.T) {
+	reply := NewCommentReplyCreated(10, 11, 12, 13, 1, 2)
+	if reply.PostID != "10" || reply.CommentID != "11" || reply.RootID != "12" ||
+		reply.ParentID != "13" || reply.ActorID != "1" || reply.ReceiverID != "2" {
+		t.Errorf("comment_reply_created payload = %+v", reply)
+	}
+	body, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeCommentReplyCreated(body); err != nil {
+		t.Fatalf("构造函数产出的 reply payload 应可解码: %v", err)
+	}
+	like := NewCommentLikeCreated(10, 11, 0, 1, 2)
+	if like.PostID != "10" || like.CommentID != "11" || like.RootID != "0" ||
+		like.ActorID != "1" || like.ReceiverID != "2" {
+		t.Errorf("comment_like_created payload = %+v", like)
+	}
+	body, err = json.Marshal(like)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeCommentLikeCreated(body); err != nil {
+		t.Fatalf("构造函数产出的 like payload 应可解码: %v", err)
+	}
+}
+
 // TestPayloadConstructorsFormatIDs 确认 payload 中的 ID 是不带前导零的十进制字符串。
 func TestPayloadConstructorsFormatIDs(t *testing.T) {
 	like := NewLikeCreated(10, 1, 2)
@@ -308,6 +389,12 @@ func TestTypeMandatory(t *testing.T) {
 	}
 	if !TypeCommentCreated.Mandatory() {
 		t.Error("comment_created 有消费队列，必须要求退回无路由消息")
+	}
+	if !TypeCommentReplyCreated.Mandatory() {
+		t.Error("comment_reply_created 有消费队列，必须要求退回无路由消息")
+	}
+	if !TypeCommentLikeCreated.Mandatory() {
+		t.Error("comment_like_created 有消费队列，必须要求退回无路由消息")
 	}
 	if !TypePostCreated.Mandatory() {
 		t.Error("post_created 有 Feed 收件箱消费队列，必须要求退回无路由消息")

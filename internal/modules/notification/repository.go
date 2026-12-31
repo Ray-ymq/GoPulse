@@ -9,7 +9,7 @@ import (
 )
 
 // notificationColumns 是读取通知时的固定列顺序，不使用 SELECT *。
-const notificationColumns = "n.id, n.receiver_id, n.actor_id, n.type, n.post_id, n.comment_id, n.is_read, n.created_at"
+const notificationColumns = "n.id, n.receiver_id, n.actor_id, n.type, n.post_id, n.comment_id, n.root_id, n.is_read, n.created_at"
 
 // actorColumns 是读取触发者时的固定列顺序，与 notificationColumns 一起组成列表查询列。
 const actorColumns = "u.id, u.username, u.nickname, u.avatar_url"
@@ -102,10 +102,10 @@ func (r *Repository) Insert(ctx context.Context, n *Notification) error {
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, is_read, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+		INSERT INTO notifications (id, receiver_id, actor_id, type, post_id, comment_id, root_id, is_read, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
 		ON DUPLICATE KEY UPDATE notifications.id = notifications.id`,
-		n.ID, n.ReceiverID, n.ActorID, n.Type, n.PostID, n.CommentID, n.CreatedAt,
+		n.ID, n.ReceiverID, n.ActorID, n.Type, n.PostID, n.CommentID, n.RootID, n.CreatedAt,
 	); err != nil {
 		return fmt.Errorf("写入通知: %w", err)
 	}
@@ -156,7 +156,7 @@ func (r *Repository) List(ctx context.Context, params ListParams) ([]Item, error
 		if err := rows.Scan(
 			&item.Notification.ID, &item.Notification.ReceiverID, &item.Notification.ActorID,
 			&item.Notification.Type, &item.Notification.PostID, &item.Notification.CommentID,
-			&item.Notification.IsRead, &item.Notification.CreatedAt,
+			&item.Notification.RootID, &item.Notification.IsRead, &item.Notification.CreatedAt,
 			&item.Actor.ID, &item.Actor.Username, &item.Actor.Nickname, &item.Actor.AvatarURL,
 		); err != nil {
 			return nil, fmt.Errorf("读取通知: %w", err)

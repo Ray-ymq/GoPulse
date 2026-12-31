@@ -129,3 +129,11 @@ Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用�
 - 拉黑会解除双方关注，提交成功后复用关注关系的 Feed 失效逻辑清理双方 `feed:{userId}`、`feed:ready:{userId}`、`feed:lock:{userId}`；接受好友申请补齐双向关注时同样失效双方 Feed。
 - 屏蔽不改变关注关系，也不失效 Feed 候选；Feed 补全、全局帖子列表、热榜补全、评论列表与通知查询在读取时过滤被屏蔽作者，旧候选无需清理。
 - 账号注销清理沿用原有 Feed 失效规则，不新增关系扩展缓存 Key。
+
+## 9. 互动扩展
+
+评论点赞、楼中楼回复与评论区关系标识全部以 MySQL 为准，不新增 Redis Key，也不缓存评论计数或关系状态：
+
+- `comments.like_count`、`comments.reply_count`、`posts.comment_count` 直接读取 MySQL 维护的冗余计数，不引入计数缓存或异步回写。
+- 评论区 `relation`（互关、好友状态与分组）在读取时按当前页作者 ID 批量查询 MySQL；关系变更继续通过 `invalidateRelationQueries` 失效前端评论与回复查询缓存。
+- 通知新增 `comment_reply_created` 与 `comment_like_created` 两类事件只扩展现有通知队列绑定，不新建 Redis Key 或 RabbitMQ 队列。

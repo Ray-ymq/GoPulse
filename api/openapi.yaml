@@ -1442,8 +1442,13 @@ paths:
           使 `created_at` 与“按评论 ID 正序”严格一致；新评论 `status = 0`。
         - 在同一事务内写入 `comments`、`posts.comment_count + 1` 与 `comment_created` 事件
           （作者不是自己时）。本次不提供编辑与删除，因此评论数只增不减。
-        - **评论不幂等**：重复提交会创建两条评论与两条通知。提交报错返回 `503` 时结果可能未知，
-          评论可能已创建，请先确认再重试。
+        - 请求体可选 `parent_id`：缺失或 `null` 表示一级评论；提供时必须是正十进制字符串。
+          回复的 `root_id` 指向所属一级评论，`parent_id` 指向直接父评论，`reply_to_user_id`
+          为直接父评论作者；回复产生 `comment_reply_created` 事件与“回复了你的评论”通知。
+        - 一级评论返回 `{comment, comment_count, root: null}`；回复返回
+          `{comment, comment_count, root: {id, reply_count}}`。
+        - **评论与回复都不幂等**：重复提交会创建多条记录与多条通知。提交报错返回 `503` 时结果可能未知，
+          评论或回复可能已创建，请先确认再重试。
         - 请求体上限默认 16 KiB（`interaction.max_body_bytes`），检查在鉴权之前完成：
           超限返回 `413`，不查 session、不访问 MySQL；未登录但请求体超限同样返回 `413`。
       operationId: createComment
@@ -1517,6 +1522,105 @@ paths:
                 $ref: '#/components/schemas/CommentPageResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/posts/{postId}/comments/{commentId}/replies:
+    get:
+      tags: [interaction]
+      summary: 回复列表
+      description: |
+        返回指定一级评论楼层下按回复 ID 正序的可见回复，使用游标分页。
+        `commentId` 必须是当前帖子下对浏览者可见的一级评论（`root_id = 0`、`status = 0`），
+        否则返回 `404`“评论不存在”。回复列表复用 `interaction.page` 分页配置，
+        `items` 为空时返回 `[]`，末页 `next_cursor` 为 `null`。
+      operationId: listCommentReplies
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/CommentId'
+        - $ref: '#/components/parameters/CommentCursor'
+        - $ref: '#/components/parameters/InteractionLimit'
+      responses:
+        '200':
+          description: 回复列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/comments/{commentId}/like:
+    put:
+      tags: [interaction]
+      summary: 点赞评论
+      description: |
+        对正常评论点赞，幂等。重复点赞返回当前计数且不重复写事件。
+        点赞自己的评论允许，但不写事件、不产生通知。目标评论、所属帖子或作者不可见时返回 `404`“评论不存在”。
+        成功响应为 `{liked: true, like_count}`。
+      operationId: likeComment
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      responses:
+        '200':
+          description: 评论点赞状态
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LikeStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [interaction]
+      summary: 取消点赞评论
+      description: |
+        取消评论点赞，幂等；未点赞同样返回成功且计数不变。
+        只要求评论行存在，不校验评论状态与可见性，评论被软删除后仍可取消点赞。评论行不存在返回 `404`。
+        成功响应为 `{liked: false, like_count}`。
+      operationId: unlikeComment
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      responses:
+        '200':
+          description: 评论点赞状态
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LikeStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -2472,8 +2576,16 @@ components:
       in: query
       required: false
       description: |
-        上一页返回的 `next_cursor`，即评论 ID，作为 `c.id > cursor` 的边界；省略表示第一页。
+        上一页返回的 `next_cursor`，即评论或回复 ID，作为 `c.id > cursor` 的边界；省略表示第一页。
         必须是正十进制整数，不校验该 ID 是否存在。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    CommentId:
+      name: commentId
+      in: path
+      required: true
+      description: 一级评论 ID 或评论 ID，必须是正十进制整数，不接受符号、空白与前导零
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
@@ -3516,6 +3628,14 @@ components:
           minLength: 1
           maxLength: 1000
           examples: ['写得很清楚，学到了']
+        parent_id:
+          type: string
+          nullable: true
+          description: |
+            可选。缺失或 `null` 表示发表一级评论；提供时必须是正十进制字符串（不接受数字类型、
+            前导零、符号、空白或空串），否则返回 `400`。
+          pattern: '^[1-9][0-9]*$'
+          examples: ['2132040722734387201']
     CommentAuthor:
       type: object
       description: 评论作者信息，随评论一次 JOIN 返回
@@ -3534,12 +3654,42 @@ components:
         avatar_url:
           type: string
           maxLength: 255
+    CommentGroupRef:
+      type: object
+      description: 仅浏览者本人可见的好友分组引用
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: 分组 ID 的十进制字符串
+        name:
+          type: string
+    CommentRelation:
+      type: object
+      description: 评论作者相对当前登录浏览者的关系信息；匿名、自己或作者非正常时为 null
+      required: [mutual, friend_status, group]
+      properties:
+        mutual:
+          type: boolean
+          description: 是否互关
+        friend_status:
+          type: string
+          enum: [none, incoming, outgoing, friends]
+          description: 好友状态：friends 互关、incoming 对方发来待处理申请、outgoing 当前用户已发出待处理申请、none 无
+        group:
+          allOf:
+            - $ref: '#/components/schemas/CommentGroupRef'
+          nullable: true
+          description: 仅双方互关且浏览者已把该作者放入自己的分组时返回
     Comment:
       type: object
       description: |
-        一级评论。基线没有父评论、楼层与评论点赞数；`created_at` 等于评论 ID 的毫秒时间，
-        因此按 ID 排序与按发布时间排序一致。
-      required: [id, post_id, content, author, created_at]
+        评论或回复。一级评论的 `root_id`、`parent_id`、`reply_to_user` 为 null；
+        回复的 `root_id` 为所属一级评论 ID，`parent_id` 为直接父评论 ID，
+        `reply_to_user` 为被回复用户（已注销时为 null）。`created_at` 等于评论 ID 的毫秒时间。
+      required:
+        [id, post_id, content, author, root_id, parent_id, reply_to_user, reply_count,
+         like_count, liked, preview_replies, relation, created_at]
       properties:
         id:
           type: string
@@ -3555,20 +3705,66 @@ components:
           maxLength: 1000
         author:
           $ref: '#/components/schemas/CommentAuthor'
+        root_id:
+          type: string
+          nullable: true
+          description: 所属一级评论 ID；一级评论为 null
+        parent_id:
+          type: string
+          nullable: true
+          description: 直接父评论 ID；一级评论为 null
+        reply_to_user:
+          allOf:
+            - $ref: '#/components/schemas/CommentAuthor'
+          nullable: true
+          description: 被回复用户；一级评论或用户已注销时为 null
+        reply_count:
+          type: integer
+          minimum: 0
+          description: 一级评论下的正常回复总数；回复恒为 0
+        like_count:
+          type: integer
+          minimum: 0
+          description: 评论点赞数
+        liked:
+          type: boolean
+          description: 当前登录浏览者是否已点赞；匿名恒为 false
+        preview_replies:
+          type: array
+          description: 一级评论列表返回最多 2 条按 ID 正序的可见回复；其他响应为 []
+          items:
+            $ref: '#/components/schemas/Comment'
+        relation:
+          allOf:
+            - $ref: '#/components/schemas/CommentRelation'
+          nullable: true
         created_at:
           type: string
           format: date-time
           description: UTC 时间，RFC 3339，不输出毫秒
     CreateCommentResult:
       type: object
-      required: [comment, comment_count]
+      required: [comment, comment_count, root]
       properties:
         comment:
           $ref: '#/components/schemas/Comment'
         comment_count:
           type: integer
           minimum: 0
-          description: 写入后的帖子评论数，客户端可直接用于更新详情页计数
+          description: 写入后的帖子评论数（含回复），客户端可直接用于更新详情页计数
+        root:
+          type: object
+          nullable: true
+          description: 一级评论为 null；回复为写入后所属一级评论的引用
+          required: [id, reply_count]
+          properties:
+            id:
+              type: string
+              description: 所属一级评论 ID
+            reply_count:
+              type: integer
+              minimum: 0
+              description: 写入后的楼层回复数
     CreateCommentResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'
@@ -3633,10 +3829,11 @@ components:
           examples: ['2132040722734387201']
         type:
           type: integer
-          enum: [1, 2, 3]
+          enum: [1, 2, 3, 4, 5]
           description: |
-            通知类型：`1` 点赞（`like_created`）、`2` 评论（`comment_created`）、
-            `3` 关注（`follow_created`）。取消点赞、取消关注与删除评论都不撤回通知。
+            通知类型：`1` 帖子点赞（`like_created`）、`2` 帖子评论（`comment_created`）、
+            `3` 关注（`follow_created`）、`4` 回复评论（`comment_reply_created`）、
+            `5` 点赞评论（`comment_like_created`）。取消点赞、取消关注与删除评论都不撤回通知。
         actor:
           $ref: '#/components/schemas/NotificationActor'
         post_id:
@@ -3646,6 +3843,11 @@ components:
         comment_id:
           type: string
           description: 关联评论 ID，仅在通知与评论相关时返回
+          examples: ['2131807509009141760']
+        root_id:
+          type: string
+          description: |
+            关联评论所属一级评论 ID；回复通知或点赞回复时返回，一级评论、帖子点赞与关注通知不返回。
           examples: ['2131807509009141760']
         is_read:
           type: boolean

@@ -11,6 +11,7 @@ import { http as mockHttp, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { http } from '../api/http'
 import { queryClient } from '../app/queryClient'
+import { commentsKey, repliesKey } from '../features/comments'
 import { Feedback } from '../app/Feedback'
 import { acceptLogin, AuthProvider } from '../auth/AuthProvider'
 import { session, sessionKey } from '../auth/session'
@@ -52,7 +53,8 @@ function seedFilteredCaches() {
   const epoch = session.get().epoch
   const keys = [
     ['hot'],
-    ['comments', 'p1'],
+    commentsKey('p1'),
+    repliesKey('p1', 'c1'),
     ['post', 'p1'],
     ['user', bob.id],
     ['user-posts', bob.id],

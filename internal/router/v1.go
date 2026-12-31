@@ -147,9 +147,15 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		requireAuth,
 		interactionHandler.CreateComment,
 	)
-	// 评论列表公开；互动状态只返回当前用户自己的点赞与收藏。
+	// 评论列表与回复列表公开；互动状态只返回当前用户自己的点赞与收藏。
 	posts.GET("/:postId/comments", optionalAuth, interactionHandler.ListComments)
+	posts.GET("/:postId/comments/:commentId/replies", optionalAuth, interactionHandler.ListReplies)
 	posts.GET("/:postId/interaction", requireAuth, interactionHandler.State)
+
+	// 评论点赞没有请求体，不接入 BodyLimit，只要求完整鉴权。
+	comments := v1.Group("/comments")
+	comments.PUT("/:commentId/like", requireAuth, interactionHandler.LikeComment)
+	comments.DELETE("/:commentId/like", requireAuth, interactionHandler.UnlikeComment)
 
 	// 关系扩展静态段 /me 与参数段 /:userId 同级并存，Gin 优先匹配静态段。
 	users.GET("/me/blocks", requireAuth, relationHandler.ListBlocks)

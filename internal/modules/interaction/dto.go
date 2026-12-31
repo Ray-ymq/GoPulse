@@ -18,10 +18,12 @@ import (
 // commentMaxRunes 是评论正文的码点上限，与 comments.content 的 VARCHAR(1000) 字符语义一致。
 const commentMaxRunes = 1000
 
-// CreateCommentInput 是发表评论的原始输入，正文由 service 校验。
+// CreateCommentInput 是发表评论的原始输入，正文与 parent_id 由 service 校验。
 // Content 为 nil 表示字段缺失或为 null，两者落到同一条错误。
+// ParentID 为 nil 表示一级评论；提供时必须是正十进制字符串。
 type CreateCommentInput struct {
-	Content *string
+	Content  *string
+	ParentID *string
 }
 
 // ListInput 是列表查询的原始分页参数，空字符串表示未提供。
@@ -40,7 +42,8 @@ type PageQuery struct {
 
 // createCommentRequest 是发表评论的请求体。使用指针区分 null/缺失与空字符串。
 type createCommentRequest struct {
-	Content *string `json:"content"`
+	Content  *string `json:"content"`
+	ParentID *string `json:"parent_id"`
 }
 
 // decodeCreateComment 解析发表评论的请求体，拒绝未知字段、类型错误与尾随内容。
@@ -55,7 +58,7 @@ func decodeCreateComment(body []byte) (CreateCommentInput, error) {
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return CreateCommentInput{}, invalid("请求体只能包含一个 JSON 对象")
 	}
-	return CreateCommentInput{Content: req.Content}, nil
+	return CreateCommentInput{Content: req.Content, ParentID: req.ParentID}, nil
 }
 
 func describeDecodeError(err error) error {
@@ -145,7 +148,7 @@ func parsePositiveDecimal(s string) (int64, error) {
 	return id, nil
 }
 
-// likeStateResponse 是点赞与取消点赞的成功响应。
+// likeStateResponse 是点赞与取消点赞的成功响应，也用于评论点赞。
 type likeStateResponse struct {
 	Liked     bool  `json:"liked"`
 	LikeCount int64 `json:"like_count"`
@@ -171,22 +174,50 @@ type commentAuthorResponse struct {
 	AvatarURL string `json:"avatar_url"`
 }
 
-// commentResponse 是评论响应结构。基线只有一级评论，不含父评论与评论点赞数。
+// commentGroupRefResponse 是仅自己可见的好友分组引用。
+type commentGroupRefResponse struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// commentRelationResponse 是评论作者相对当前浏览者的关系信息。
+type commentRelationResponse struct {
+	Mutual       bool                     `json:"mutual"`
+	FriendStatus string                   `json:"friend_status"`
+	Group        *commentGroupRefResponse `json:"group"`
+}
+
+// commentResponse 是评论响应结构，同时覆盖一级评论与回复。
 type commentResponse struct {
-	ID        string                `json:"id"`
-	PostID    string                `json:"post_id"`
-	Content   string                `json:"content"`
-	Author    commentAuthorResponse `json:"author"`
-	CreatedAt string                `json:"created_at"`
+	ID             string                   `json:"id"`
+	PostID         string                   `json:"post_id"`
+	Content        string                   `json:"content"`
+	Author         commentAuthorResponse    `json:"author"`
+	RootID         *string                  `json:"root_id"`
+	ParentID       *string                  `json:"parent_id"`
+	ReplyToUser    *commentAuthorResponse   `json:"reply_to_user"`
+	ReplyCount     int64                    `json:"reply_count"`
+	LikeCount      int64                    `json:"like_count"`
+	Liked          bool                     `json:"liked"`
+	PreviewReplies []commentResponse        `json:"preview_replies"`
+	Relation       *commentRelationResponse `json:"relation"`
+	CreatedAt      string                   `json:"created_at"`
 }
 
-// createCommentResponse 是发表评论的成功响应，comment_count 是写入后的帖子评论数。
+// rootRefResponse 是回复写入后所属一级评论的引用。
+type rootRefResponse struct {
+	ID         string `json:"id"`
+	ReplyCount int64  `json:"reply_count"`
+}
+
+// createCommentResponse 是发表评论的成功响应，root 一级评论为 null。
 type createCommentResponse struct {
-	Comment      commentResponse `json:"comment"`
-	CommentCount int64           `json:"comment_count"`
+	Comment      commentResponse  `json:"comment"`
+	CommentCount int64            `json:"comment_count"`
+	Root         *rootRefResponse `json:"root"`
 }
 
-// commentPageResponse 是评论列表响应。items 为空时序列化为 []，next_cursor 末页为 null。
+// commentPageResponse 是评论/回复列表响应。items 为空时序列化为 []，next_cursor 末页为 null。
 type commentPageResponse struct {
 	Items      []commentResponse `json:"items"`
 	NextCursor *string           `json:"next_cursor"`
@@ -210,26 +241,70 @@ func newStateResponse(state State) stateResponse {
 	return stateResponse{Liked: state.Liked, Collected: state.Collected}
 }
 
-func newCommentResponse(item CommentItem) commentResponse {
-	return commentResponse{
-		ID:      formatID(item.Comment.ID),
-		PostID:  formatID(item.Comment.PostID),
-		Content: item.Comment.Content,
-		Author: commentAuthorResponse{
-			ID:        formatID(item.Author.ID),
-			Username:  item.Author.Username,
-			Nickname:  item.Author.Nickname,
-			AvatarURL: item.Author.AvatarURL,
-		},
-		CreatedAt: formatTime(item.Comment.CreatedAt),
+func newCommentAuthorResponse(a post.Author) commentAuthorResponse {
+	return commentAuthorResponse{
+		ID:        formatID(a.ID),
+		Username:  a.Username,
+		Nickname:  a.Nickname,
+		AvatarURL: a.AvatarURL,
 	}
 }
 
+func newCommentResponse(item CommentItem) commentResponse {
+	resp := commentResponse{
+		ID:             formatID(item.Comment.ID),
+		PostID:         formatID(item.Comment.PostID),
+		Content:        item.Comment.Content,
+		Author:         newCommentAuthorResponse(item.Author),
+		ReplyCount:     item.Comment.ReplyCount,
+		LikeCount:      item.Comment.LikeCount,
+		Liked:          item.Liked,
+		PreviewReplies: make([]commentResponse, 0, len(item.PreviewReplies)),
+		CreatedAt:      formatTime(item.Comment.CreatedAt),
+	}
+	if item.Comment.RootID != 0 {
+		id := formatID(item.Comment.RootID)
+		resp.RootID = &id
+	}
+	if item.Comment.ParentID != 0 {
+		id := formatID(item.Comment.ParentID)
+		resp.ParentID = &id
+	}
+	if item.ReplyTo != nil {
+		author := newCommentAuthorResponse(*item.ReplyTo)
+		resp.ReplyToUser = &author
+	}
+	for _, preview := range item.PreviewReplies {
+		resp.PreviewReplies = append(resp.PreviewReplies, newCommentResponse(preview))
+	}
+	if item.Relation != nil {
+		rel := &commentRelationResponse{
+			Mutual:       item.Relation.Mutual,
+			FriendStatus: item.Relation.FriendStatus,
+		}
+		if item.Relation.Group != nil {
+			rel.Group = &commentGroupRefResponse{
+				ID:   formatID(item.Relation.Group.ID),
+				Name: item.Relation.Group.Name,
+			}
+		}
+		resp.Relation = rel
+	}
+	return resp
+}
+
 func newCreateCommentResponse(result CommentResult) createCommentResponse {
-	return createCommentResponse{
+	resp := createCommentResponse{
 		Comment:      newCommentResponse(result.Comment),
 		CommentCount: result.CommentCount,
 	}
+	if result.Root != nil {
+		resp.Root = &rootRefResponse{
+			ID:         formatID(result.Root.ID),
+			ReplyCount: result.Root.ReplyCount,
+		}
+	}
+	return resp
 }
 
 func newCommentPageResponse(page CommentPage) commentPageResponse {

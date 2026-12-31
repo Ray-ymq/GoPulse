@@ -137,7 +137,7 @@ interaction:
   # 1000 个全部用 JSON Unicode 转义的 emoji 约 12014 字节，16 KiB 可覆盖该正文。
   max_body_bytes: 16384
   page:
-    default_limit: 20       # 评论列表、我赞过与我收藏省略 limit 时的条数，至少为 1
+    default_limit: 20       # 评论列表、回复列表、我赞过与我收藏省略 limit 时的条数，至少为 1
     max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
 
 relation:

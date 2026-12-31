@@ -83,6 +83,129 @@ func followDelivery(t *testing.T, id, actorID, receiverID int64) amqp.Delivery {
 	return amqp.Delivery{MessageId: env.ID, Body: body}
 }
 
+func TestNotifyTypesBindNewEvents(t *testing.T) {
+	want := map[outbox.Type]bool{
+		outbox.TypeFollowCreated: true, outbox.TypeLikeCreated: true,
+		outbox.TypeCommentCreated: true, outbox.TypeCommentReplyCreated: true,
+		outbox.TypeCommentLikeCreated: true,
+	}
+	if len(notifyTypes) != len(want) {
+		t.Fatalf("notifyTypes = %v", notifyTypes)
+	}
+	for _, typ := range notifyTypes {
+		if !want[typ] {
+			t.Errorf("未预期的绑定类型 %q", typ)
+		}
+	}
+}
+
+func replyDelivery(t *testing.T, id, postID, commentID, rootID, parentID, actorID, receiverID int64) amqp.Delivery {
+	t.Helper()
+	payload, err := json.Marshal(outbox.NewCommentReplyCreated(postID, commentID, rootID, parentID, actorID, receiverID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := outbox.NewEnvelope(id, outbox.TypeCommentReplyCreated, 1797147882000, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := env.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return amqp.Delivery{MessageId: env.ID, Body: body}
+}
+
+func commentLikeDelivery(t *testing.T, id, postID, commentID, rootID, actorID, receiverID int64) amqp.Delivery {
+	t.Helper()
+	payload, err := json.Marshal(outbox.NewCommentLikeCreated(postID, commentID, rootID, actorID, receiverID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := outbox.NewEnvelope(id, outbox.TypeCommentLikeCreated, 1797147882000, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := env.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return amqp.Delivery{MessageId: env.ID, Body: body}
+}
+
+func TestHandleCommentReplyAndLikeCreated(t *testing.T) {
+	store := &fakeInserter{}
+	c := newTestConsumer(store)
+
+	if got := c.handle(context.Background(), replyDelivery(t, 9201, 500, 600, 700, 650, 11, 22)); got != outcomeAck {
+		t.Fatalf("reply handle = %v, want ack", got)
+	}
+	if got := c.handle(context.Background(), commentLikeDelivery(t, 9202, 500, 650, 700, 33, 44)); got != outcomeAck {
+		t.Fatalf("like handle = %v, want ack", got)
+	}
+	// 一级评论点赞 root_id=0 时通知 root_id 为 0。
+	if got := c.handle(context.Background(), commentLikeDelivery(t, 9203, 500, 700, 0, 55, 66)); got != outcomeAck {
+		t.Fatalf("root like handle = %v, want ack", got)
+	}
+	inserted := store.inserted()
+	if len(inserted) != 3 {
+		t.Fatalf("写入条数 = %d, want 3", len(inserted))
+	}
+	reply := inserted[0]
+	if reply.Type != TypeReply || reply.PostID != 500 || reply.CommentID != 600 || reply.RootID != 700 ||
+		reply.ActorID != 11 || reply.ReceiverID != 22 {
+		t.Errorf("reply notification = %+v", reply)
+	}
+	like := inserted[1]
+	if like.Type != TypeCommentLike || like.PostID != 500 || like.CommentID != 650 || like.RootID != 700 {
+		t.Errorf("comment like notification = %+v", like)
+	}
+	rootLike := inserted[2]
+	if rootLike.Type != TypeCommentLike || rootLike.RootID != 0 {
+		t.Errorf("root comment like notification = %+v", rootLike)
+	}
+}
+
+func TestHandleSkipsSelfReplyAndCommentLike(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		delivery amqp.Delivery
+	}{
+		{"回复自己", replyDelivery(t, 9211, 500, 600, 700, 650, 33, 33)},
+		{"点赞自己的评论", commentLikeDelivery(t, 9212, 500, 650, 700, 33, 33)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeInserter{}
+			c := newTestConsumer(store)
+			if got := c.handle(context.Background(), tc.delivery); got != outcomeAck {
+				t.Fatalf("handle = %v, want ack", got)
+			}
+			if len(store.inserted()) != 0 {
+				t.Error("自触发不应写入通知")
+			}
+		})
+	}
+}
+
+func TestHandleRejectsInvalidNewPayloads(t *testing.T) {
+	cases := []amqp.Delivery{
+		{MessageId: "1", Body: []byte(`{"id":"1","type":"comment_reply_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"6","root_id":"7","parent_id":"8","actor_id":"1"}}`)},
+		{MessageId: "1", Body: []byte(`{"id":"1","type":"comment_reply_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"6","root_id":"0","parent_id":"8","actor_id":"1","receiver_id":"2"}}`)},
+		{MessageId: "1", Body: []byte(`{"id":"1","type":"comment_like_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"6","root_id":"07","actor_id":"1","receiver_id":"2"}}`)},
+		{MessageId: "1", Body: []byte(`{"id":"1","type":"comment_like_created","created_at_ms":1,"payload":{"post_id":"5","comment_id":"6","root_id":"0","actor_id":"1","receiver_id":"2","extra":1}}`)},
+	}
+	for i, delivery := range cases {
+		store := &fakeInserter{}
+		c := newTestConsumer(store)
+		if got := c.handle(context.Background(), delivery); got != outcomeReject {
+			t.Errorf("case %d handle = %v, want reject", i, got)
+		}
+		if len(store.inserted()) != 0 {
+			t.Errorf("case %d 不应写入通知", i)
+		}
+	}
+}
+
 func TestHandleFollowCreatedMapsNotification(t *testing.T) {
 	store := &fakeInserter{}
 	c := newTestConsumer(store)

@@ -10,8 +10,12 @@ import (
 func TestEventTypeValuesMatchDatabaseDesign(t *testing.T) {
 	// 取值必须与 outbox_events.type 列注释和数据库设计文档一致。
 	cases := map[Type]string{
-		TypePostCreated:   "post_created",
-		TypeFollowCreated: "follow_created",
+		TypePostCreated:         "post_created",
+		TypeFollowCreated:       "follow_created",
+		TypeLikeCreated:         "like_created",
+		TypeCommentCreated:      "comment_created",
+		TypeCommentReplyCreated: "comment_reply_created",
+		TypeCommentLikeCreated:  "comment_like_created",
 	}
 	for got, want := range cases {
 		if string(got) != want {

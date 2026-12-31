@@ -91,7 +91,21 @@ for (const width of [375, 768, 1440]) {
             ? { items: [post] }
             : path.endsWith('/comments')
               ? {
-                  items: [{ ...post, author: other, content: '浏览器评论' }],
+                  items: [
+                    {
+                      ...post,
+                      author: other,
+                      content: '浏览器评论',
+                      root_id: null,
+                      parent_id: null,
+                      reply_to_user: null,
+                      reply_count: 0,
+                      like_count: 0,
+                      liked: false,
+                      preview_replies: [],
+                      relation: null,
+                    },
+                  ],
                   next_cursor: null,
                 }
               : path.endsWith('/notifications')

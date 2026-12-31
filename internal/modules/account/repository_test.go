@@ -59,6 +59,8 @@ func insertAccountTestUser(t *testing.T, db *sql.DB) int64 {
 	t.Cleanup(func() {
 		_, _ = db.Exec("DELETE FROM user_oauth_identities WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM comments WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE user_id = ?)", id)
 		_, _ = db.Exec("DELETE FROM post_likes WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM post_collects WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM follows WHERE follower_id = ? OR followee_id = ?", id, id)
@@ -246,6 +248,295 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 	var purged sql.NullTime
 	if err := db.QueryRow("SELECT purged_at FROM users WHERE id = ?", userA).Scan(&purged); err != nil || !purged.Valid {
 		t.Fatalf("purged_at 未写入: %v %v", purged, err)
+	}
+}
+
+func TestDeletionWorkerLocksPostsOnlyAfterCommentChanges(t *testing.T) {
+	db := openAccountTestDB(t)
+	repo := NewRepository(db)
+	ctx := context.Background()
+	userA := insertAccountTestUser(t, db)
+	userB := insertAccountTestUser(t, db)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	postID := now.UnixNano()
+	rootID := postID + 1
+	if _, err := db.Exec(`
+		INSERT INTO posts (id, user_id, content, like_count, comment_count, collect_count, status, created_at, updated_at)
+		VALUES (?, ?, 'post', 0, 1, 0, 0, ?, ?)`, postID, userB, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO comments
+			(id, post_id, root_id, parent_id, reply_to_user_id, user_id, content, like_count, reply_count, status, created_at)
+		VALUES (?, ?, 0, 0, 0, ?, 'root', 0, 0, 0, ?)`, rootID, postID, userA, now); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM comments WHERE post_id = ?", postID)
+		_, _ = db.Exec("DELETE FROM posts WHERE id = ?", postID)
+	})
+	if err := repo.DeleteAccountIfVersion(ctx, userA, 0, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 外部事务先持有帖子行锁；worker 必须在完成全部评论修改后才尝试锁定帖子。
+	lockTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback() }()
+	var locked int64
+	if err := lockTx.QueryRow("SELECT id FROM posts WHERE id = ? FOR UPDATE", postID).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	worker := NewDeletionWorker(db, config.AccountDeletionConfig{Interval: time.Second, BatchSize: 10}, zap.NewNop())
+	worker.afterCommentChange = func() {
+		close(reached)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.processOne(ctx)
+		done <- err
+	}()
+	select {
+	case <-reached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker 在持有帖子锁时未完成评论阶段")
+	}
+	close(release)
+	if err := lockTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("worker 失败: %v", err)
+	}
+	var status int
+	if err := db.QueryRow("SELECT status FROM comments WHERE id = ?", rootID).Scan(&status); err != nil || status != 1 {
+		t.Fatalf("评论未软删除: status=%d err=%v", status, err)
+	}
+}
+
+func TestDeletionWorkerSeesReplyCommittedBeforeRootLock(t *testing.T) {
+	db := openAccountTestDB(t)
+	repo := NewRepository(db)
+	ctx := context.Background()
+	userA := insertAccountTestUser(t, db)
+	userB := insertAccountTestUser(t, db)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	postID := now.UnixNano()
+	rootID := postID + 1
+	replyID := postID + 2
+	if _, err := db.Exec(`
+		INSERT INTO posts (id, user_id, content, like_count, comment_count, collect_count, status, created_at, updated_at)
+		VALUES (?, ?, 'post', 0, 1, 0, 0, ?, ?)`, postID, userB, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO comments
+			(id, post_id, root_id, parent_id, reply_to_user_id, user_id, content, like_count, reply_count, status, created_at)
+		VALUES (?, ?, 0, 0, 0, ?, 'root', 0, 0, 0, ?)`, rootID, postID, userA, now); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM comments WHERE post_id = ?", postID)
+		_, _ = db.Exec("DELETE FROM posts WHERE id = ?", postID)
+	})
+	if err := repo.DeleteAccountIfVersion(ctx, userA, 0, now); err != nil {
+		t.Fatal(err)
+	}
+
+	worker := NewDeletionWorker(db, config.AccountDeletionConfig{Interval: time.Second, BatchSize: 10}, zap.NewNop())
+	before := make(chan struct{})
+	release := make(chan struct{})
+	worker.beforeRootLock = func() {
+		close(before)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.processOne(ctx)
+		done <- err
+	}()
+	<-before
+	// worker 已确定目标楼层但尚未取得楼层锁：此时另一用户提交回复。
+	if _, err := db.Exec(`
+		INSERT INTO comments
+			(id, post_id, root_id, parent_id, reply_to_user_id, user_id, content, like_count, reply_count, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'late reply', 0, 0, 0, ?)`,
+		replyID, postID, rootID, rootID, userA, userB, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE comments SET reply_count = reply_count + 1 WHERE id = ?", rootID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?", postID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("worker 失败: %v", err)
+	}
+	var status int
+	if err := db.QueryRow("SELECT status FROM comments WHERE id = ?", replyID).Scan(&status); err != nil || status != 1 {
+		t.Fatalf("晚提交回复未级联删除: status=%d err=%v", status, err)
+	}
+	var commentCount int
+	if err := db.QueryRow("SELECT comment_count FROM posts WHERE id = ?", postID).Scan(&commentCount); err != nil {
+		t.Fatal(err)
+	}
+	if commentCount != 0 {
+		t.Errorf("comment_count = %d, want 0（按实际删除条数扣减）", commentCount)
+	}
+}
+
+func TestDeletionWorkerCleansRepliesAndCommentLikes(t *testing.T) {
+	db := openAccountTestDB(t)
+	repo := NewRepository(db)
+	ctx := context.Background()
+	userA := insertAccountTestUser(t, db)
+	userB := insertAccountTestUser(t, db)
+	userC := insertAccountTestUser(t, db)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	postID := now.UnixNano()
+	if _, err := db.Exec(`
+		INSERT INTO posts (id, user_id, content, like_count, comment_count, collect_count, status, created_at, updated_at)
+		VALUES (?, ?, 'post', 1, 4, 1, 0, ?, ?)`, postID, userB, now, now); err != nil {
+		t.Fatal(err)
+	}
+	rootB := postID + 1
+	replyA := postID + 2
+	replyC := postID + 3
+	rootA := postID + 4
+	replyCUnderA := postID + 5
+	// rootB: B 的一级评论，2 条回复（A、C）；rootA: A 的一级评论，C 回复；另有 A 对 rootB 与 replyC 的点赞。
+	if _, err := db.Exec(`
+		INSERT INTO comments
+			(id, post_id, root_id, parent_id, reply_to_user_id, user_id, content, like_count, reply_count, status, created_at)
+		VALUES
+			(?, ?, 0, 0, 0, ?, 'B root', 1, 2, 0, ?),
+			(?, ?, ?, ?, ?, ?, 'A reply', 0, 0, 0, ?),
+			(?, ?, ?, ?, ?, ?, 'C reply', 1, 0, 0, ?),
+			(?, ?, 0, 0, 0, ?, 'A root', 1, 1, 0, ?),
+			(?, ?, ?, ?, ?, ?, 'C under A', 0, 0, 0, ?)`,
+		rootB, postID, userB, now,
+		replyA, postID, rootB, rootB, userB, userA, now,
+		replyC, postID, rootB, rootB, userB, userC, now,
+		rootA, postID, userA, now,
+		replyCUnderA, postID, rootA, rootA, userA, userC, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM comments WHERE post_id = ?", postID)
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE comment_id IN (?, ?, ?, ?, ?)", rootB, replyA, replyC, rootA, replyCUnderA)
+		_, _ = db.Exec("DELETE FROM post_likes WHERE post_id = ?", postID)
+		_, _ = db.Exec("DELETE FROM post_collects WHERE post_id = ?", postID)
+		_, _ = db.Exec("DELETE FROM posts WHERE id = ?", postID)
+	})
+	if _, err := db.Exec(`
+		INSERT INTO comment_likes (id, user_id, comment_id, created_at)
+		VALUES (?, ?, ?, ?), (?, ?, ?, ?), (?, ?, ?, ?)`,
+		postID+10, userA, rootB, now,
+		postID+11, userA, replyC, now,
+		postID+12, userC, rootA, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO post_likes (id, user_id, post_id, created_at) VALUES (?, ?, ?, ?)`,
+		postID+13, userA, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO post_collects (id, user_id, post_id, created_at) VALUES (?, ?, ?, ?)`,
+		postID+14, userA, postID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.DeleteAccountIfVersion(ctx, userA, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewDeletionWorker(db, config.AccountDeletionConfig{Interval: time.Second, BatchSize: 2}, zap.NewNop())
+	processed, err := worker.processOne(ctx)
+	if err != nil || !processed {
+		t.Fatalf("清理失败: processed=%v err=%v", processed, err)
+	}
+
+	statuses := map[int64]int{}
+	rows, err := db.Query("SELECT id, status FROM comments WHERE post_id = ?", postID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		var status int
+		if err := rows.Scan(&id, &status); err != nil {
+			t.Fatal(err)
+		}
+		statuses[id] = status
+	}
+	_ = rows.Close()
+	want := map[int64]int{rootB: 0, replyA: 1, replyC: 0, rootA: 1, replyCUnderA: 1}
+	for id, status := range want {
+		if statuses[id] != status {
+			t.Errorf("comment %d status = %d, want %d", id, statuses[id], status)
+		}
+	}
+
+	var replyCount, likeCount int
+	if err := db.QueryRow("SELECT reply_count, like_count FROM comments WHERE id = ?", rootB).
+		Scan(&replyCount, &likeCount); err != nil {
+		t.Fatal(err)
+	}
+	if replyCount != 1 || likeCount != 0 {
+		t.Errorf("rootB reply_count=%d like_count=%d, want 1/0", replyCount, likeCount)
+	}
+	if err := db.QueryRow("SELECT like_count FROM comments WHERE id = ?", replyC).Scan(&likeCount); err != nil {
+		t.Fatal(err)
+	}
+	if likeCount != 0 {
+		t.Errorf("replyC like_count = %d, want 0", likeCount)
+	}
+	if err := db.QueryRow("SELECT like_count FROM comments WHERE id = ?", rootA).Scan(&likeCount); err != nil {
+		t.Fatal(err)
+	}
+	if likeCount != 1 {
+		t.Errorf("rootA like_count = %d, want 1（他人点赞保留）", likeCount)
+	}
+	var postLike, postComment, postCollect int
+	if err := db.QueryRow("SELECT like_count, comment_count, collect_count FROM posts WHERE id = ?", postID).
+		Scan(&postLike, &postComment, &postCollect); err != nil {
+		t.Fatal(err)
+	}
+	if postLike != 0 || postComment != 1 || postCollect != 0 {
+		t.Errorf("post counts = %d/%d/%d, want 0/1/0", postLike, postComment, postCollect)
+	}
+	var remaining int
+	if err := db.QueryRow("SELECT COUNT(*) FROM comment_likes WHERE user_id = ?", userA).Scan(&remaining); err != nil || remaining != 0 {
+		t.Errorf("userA comment_likes = %d err=%v", remaining, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM comment_likes WHERE comment_id = ?", rootA).Scan(&remaining); err != nil || remaining != 1 {
+		t.Errorf("他人对 A 评论的点赞应保留: %d err=%v", remaining, err)
+	}
+
+	// 重复执行幂等：重置 purged_at 再清理，不应重复扣减计数。
+	if _, err := db.Exec("UPDATE users SET purged_at = NULL WHERE id = ?", userA); err != nil {
+		t.Fatal(err)
+	}
+	processed, err = worker.processOne(ctx)
+	if err != nil || !processed {
+		t.Fatalf("重复清理失败: processed=%v err=%v", processed, err)
+	}
+	if err := db.QueryRow("SELECT like_count, comment_count, collect_count FROM posts WHERE id = ?", postID).
+		Scan(&postLike, &postComment, &postCollect); err != nil {
+		t.Fatal(err)
+	}
+	if postLike != 0 || postComment != 1 || postCollect != 0 {
+		t.Errorf("重复清理后 post counts = %d/%d/%d, want 0/1/0", postLike, postComment, postCollect)
 	}
 }
 

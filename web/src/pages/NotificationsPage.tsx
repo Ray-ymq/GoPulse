@@ -25,11 +25,63 @@ function notificationDay(value: string) {
 }
 
 function notificationText(type: Notification['type']) {
-  return type === 1 ? '赞了你的帖子' : type === 2 ? '评论了你的帖子' : '关注了你'
+  return type === 1
+    ? '赞了你的帖子'
+    : type === 2
+      ? '评论了你的帖子'
+      : type === 3
+        ? '关注了你'
+        : type === 4
+          ? '回复了你的评论'
+          : '赞了你的评论'
 }
 
 function notificationTypeName(type: Notification['type']) {
-  return type === 1 ? '点赞' : type === 2 ? '评论' : '关注'
+  return type === 1
+    ? '点赞'
+    : type === 2
+      ? '评论'
+      : type === 3
+        ? '关注'
+        : type === 4
+          ? '回复'
+          : '评论点赞'
+}
+
+function notificationKind(type: Notification['type']) {
+  return type === 1
+    ? 'like'
+    : type === 2
+      ? 'comment'
+      : type === 3
+        ? 'follow'
+        : type === 4
+          ? 'reply'
+          : 'comment-like'
+}
+
+function notificationIcon(type: Notification['type']) {
+  return type === 1
+    ? 'heart'
+    : type === 2 || type === 4
+      ? 'message'
+      : type === 3
+        ? 'user-plus'
+        : 'heart'
+}
+
+function notificationHref(item: Notification) {
+  if (item.type === 3) return `/users/${item.actor.id}`
+  if (item.type === 4 || item.type === 5) {
+    if (!item.post_id) return `/users/${item.actor.id}`
+    const hash = item.comment_id ? `#comment-${item.comment_id}` : ''
+    return item.root_id
+      ? `/posts/${item.post_id}?root=${item.root_id}${hash}`
+      : `/posts/${item.post_id}${hash}`
+  }
+  return item.post_id
+    ? `/posts/${item.post_id}${item.comment_id ? `#comment-${item.comment_id}` : ''}`
+    : `/users/${item.actor.id}`
 }
 
 export default function NotificationsPage() {
@@ -168,35 +220,16 @@ export default function NotificationsPage() {
           <div className="notice-list">
             {group.items.map((item) => {
               const text = notificationText(item.type)
-              const href =
-                item.type === 3
-                  ? `/users/${item.actor.id}`
-                  : item.post_id
-                    ? `/posts/${item.post_id}${item.comment_id ? `#comment-${item.comment_id}` : ''}`
-                    : `/users/${item.actor.id}`
+              const href = notificationHref(item)
               const content = (
                 <>
                   <span className="notice-avatar-wrap">
                     <Avatar user={item.actor} />
                     <span
-                      className={`notice-type notice-type--${
-                        item.type === 1
-                          ? 'like'
-                          : item.type === 2
-                            ? 'comment'
-                            : 'follow'
-                      }`}
+                      className={`notice-type notice-type--${notificationKind(item.type)}`}
                       aria-hidden="true"
                     >
-                      <Icon
-                        name={
-                          item.type === 1
-                            ? 'heart'
-                            : item.type === 2
-                              ? 'message'
-                              : 'user-plus'
-                        }
-                      />
+                      <Icon name={notificationIcon(item.type)} />
                     </span>
                   </span>
                   <span className="notice-copy">

@@ -12,10 +12,11 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 | 用户主页 | 查看公开资料、帖子数、关注数和粉丝数，浏览指定用户的帖子 |
 | 关系 | 关注、取关，查询关注状态与互关标识；拉黑、屏蔽；互关好友分组；好友申请（发送、接受、拒绝、撤回） |
 | 好友与关系 | 用户主页展示互关标识与关系操作；`/relations` 管理好友分组、好友申请、拉黑与屏蔽列表 |
-| 互动 | 点赞、收藏、一级评论，通过“我赞过”“我收藏”查询帖子 |
+| 互动 | 点赞、收藏、一级评论、评论点赞与两级楼中楼回复（楼层预览回复与独立回复分页），通过“我赞过”“我收藏”查询帖子 |
+| 评论区关系 | 评论与回复按当前浏览者展示互关徽章、仅自己可见的好友分组标签，以及待处理好友申请提示 |
 | 关注流（Feed） | 按发布时间浏览当前关注用户的帖子 |
 | 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
-| 通知 | 接收点赞、评论和关注通知，查看未读数，标记单条或全部已读 |
+| 通知 | 接收帖子点赞、帖子评论、关注、回复评论和评论点赞通知，查看未读数，标记单条或全部已读；回复与评论点赞通知支持定位楼层与回复 |
 
 Web 前端提供注册登录、验证码登录、扫码登录、第三方登录、找回密码、账号安全设置、发帖配图、帖子编辑与删除、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论、图片和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
 
@@ -79,12 +80,12 @@ make web-dev
 | 关系 | `GET /users/{userId}/follow`、`PUT /users/{userId}/follow`、`DELETE /users/{userId}/follow`、`GET /users/{userId}/relation` |
 | 关系扩展 | `PUT/DELETE /users/{userId}/block`、`PUT/DELETE /users/{userId}/mute`、`GET /users/me/blocks`、`GET /users/me/mutes`、`POST /users/{userId}/friend-requests`、`GET /users/me/friend-requests`、`POST /users/me/friend-requests/{requestId}/accept`、`POST /users/me/friend-requests/{requestId}/reject`、`DELETE /users/me/friend-requests/{requestId}`、`GET /users/me/friends`、`GET/POST /users/me/friend-groups`、`PATCH/DELETE /users/me/friend-groups/{groupId}`、`PUT/DELETE /users/me/friend-groups/{groupId}/members/{userId}` |
 | 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
-| 评论 | `POST /posts/{postId}/comments`、`GET /posts/{postId}/comments` |
+| 评论 | `POST /posts/{postId}/comments`（可选 `parent_id` 发表回复）、`GET /posts/{postId}/comments`、`GET /posts/{postId}/comments/{commentId}/replies`、`PUT/DELETE /comments/{commentId}/like` |
 | 互动查询 | `GET /posts/{postId}/interaction`、`GET /users/me/likes`、`GET /users/me/collects` |
 | 内容流 | `GET /feed`、`GET /hot` |
 | 通知 | `GET /notifications`、`GET /notifications/unread-count`、`POST /notifications/{notificationId}/read`、`POST /notifications/read-all` |
 
-注册、登录、验证码登录申请/校验、找回密码、OAuth 发起/回调/兑换、扫码创建/轮询、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
+注册、登录、验证码登录申请/校验、找回密码、OAuth 发起/回调/兑换、扫码创建/轮询、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、回复列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
 
 ### 注册、登录与发帖
 
@@ -166,7 +167,11 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 - 帖子和评论按纯文本处理，不解析 Markdown 或 HTML。正文去除首尾空白后，帖子和评论分别最多 2000、1000 个 Unicode 码点，均不能包含 NUL；纯文本帖正文至少 1 个码点，有图片时正文可以为空。图片必须先是当前用户上传的待关联图片，每帖最多 9 张。
 - 图片由服务端接受 JPEG/PNG 后重新编码：应用 EXIF 方向、去除元数据、最长边缩放到 2048 且不放大，不保留原图或原始文件名。上传单张默认不超过 5 MiB；上传受限流保护，超限返回 `413` / `429`。图片关联前不可公开读取，删除帖子或移除图片后立即停止提供，后台再异步清理文件。
 - `images` 在帖子响应中按展示顺序返回 `{id, url, width, height}`，`edited_at` 只在正文或图片实际修改时更新；`updated_at` 仍会随互动计数变化。图片读取成功返回原始字节和 `ETag`，不是统一 JSON；错误仍为 JSON。
-- 关注、取关、点赞、取消点赞、收藏和取消收藏均为幂等操作。发帖和评论不幂等；发生网络错误、超时或 `503` 时，提交结果可能未知，应先核对结果再重试。
+- 关注、取关、帖子点赞/取消点赞、收藏/取消收藏、评论点赞/取消点赞均为幂等操作。发帖、评论与回复不幂等；发生网络错误、超时或 `503` 时，提交结果可能未知，应先核对结果再重试。
+- 评论采用两级展示模型：`comments.root_id = 0` 为一级评论，回复的 `root_id` 指向所属一级评论、`parent_id` 指向直接父评论、`reply_to_user` 为被回复用户；回复仍平铺在同一楼层下。一级评论列表返回 `reply_count`、最多 2 条 `preview_replies`、`like_count`、`liked` 与 `relation`，回复列表独立按回复 ID 正序游标分页。`posts.comment_count` 统计一级评论与回复总数；`comments.reply_count`/`like_count` 为全局计数，不因浏览者拉黑或屏蔽过滤重算。
+- 评论点赞 `PUT/DELETE /comments/{commentId}/like` 返回 `{liked, like_count}`；`DELETE` 只要求评论行存在，评论被软删除后仍可取消点赞。评论与回复写事务会复核操作者账号状态与 `auth_version`，目标不可见（帖子/评论/父评论不存在、已删除、跨帖或被拉黑/屏蔽过滤）统一返回 `404`。
+- 评论区 `relation` 仅对有效登录浏览者且作者不是本人、作者账号正常时返回 `{mutual, friend_status, group}`；`friend_status` 为 `friends`（互关）、`incoming`（对方发来待处理申请）、`outgoing`（当前用户已发出待处理申请）或 `none`；`group` 仅在互关且浏览者已把作者放入自己的分组时返回，分组名只对浏览者本人可见。匿名、本人、作者已注销或被禁用时 `relation` 为 `null`。
+- Web 评论与回复缓存按会话隔离，退出或切换账号后不复用上一会话的关系信息。一级评论分页未结束时，新评论先在临时楼层显示；临时楼层同步点赞状态、计数和回复，并提供展开入口。回复表单在楼层预览与完整回复列表之间切换时，保留输入和结果未知提示；核对操作不会自动重新提交。
 - 关注自己返回 `400`；关注或查询关注状态时目标不存在、已禁用或双方存在拉黑关系返回 `404`；存在拉黑关系时关注返回 `403`。取关不校验目标账号状态。只能读取和标记自己的通知，访问其他用户的通知返回 `404`。关注状态响应同时返回 `followed_by` 与 `mutual`，`mutual = true` 表示互相关注（好友）。
 - 拉黑是双向隔离：拉黑会立即解除双方关注、移除双方好友分组归属并取消双方待处理好友申请；拉黑后双方无法查看对方主页、读取对方帖子或互动，也无法发送好友申请。解除拉黑不会恢复关注、分组或好友申请。屏蔽是单向隐藏：只从当前用户的全局帖子列表、Feed、热榜、评论区与通知中隐藏对方，对方主页、帖子详情、关注与好友关系不受影响，对方也不会收到通知。公开读接口在携带有效登录态时按当前用户应用这些过滤，匿名访问不应用个人关系过滤。
 - 互关好友来自双向关注，不单独保存好友表；好友分组最多 20 个、名称 1～16 个字符，一个好友最多属于一个分组，只能将互关好友加入分组；取关或拉黑会自动移除相关分组归属，删除分组只把好友移回未分组。好友申请同一对用户最多一条待处理记录，同一方向重复发送幂等；接受申请会补齐双向关注（缺失的关注边写入 `follow_created` 事件并产生关注通知），拒绝与撤回不写事件，已处理后可重新申请。
@@ -188,11 +193,11 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 | 数据库迁移 | golang-migrate，迁移文件嵌入迁移二进制 |
 | 测试 | Go testing、Vitest、Testing Library、MSW、Playwright |
 
-MySQL 保存账号、帖子、图片元数据与关联、关注、拉黑/屏蔽、好友分组与好友申请、互动、通知和 Outbox 事件；处理后的图片文件默认保存在本地 `data/media`（`media.root`）。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、点赞和评论事件进入通知队列。图片读取必须经过 API 的可见性校验，不能把媒体目录配置成静态目录直接暴露。关系扩展不新增 Redis Key：拉黑与屏蔽在读取时按 MySQL 实时过滤，拉黑与接受好友申请复用现有 Feed 缓存失效逻辑。
+MySQL 保存账号、帖子、图片元数据与关联、关注、拉黑/屏蔽、好友分组与好友申请、互动、评论点赞、通知和 Outbox 事件；处理后的图片文件默认保存在本地 `data/media`（`media.root`）。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、帖子点赞/评论、回复评论与评论点赞事件进入通知队列。图片读取必须经过 API 的可见性校验，不能把媒体目录配置成静态目录直接暴露。关系扩展与互动扩展不新增 Redis Key：拉黑与屏蔽在读取时按 MySQL 实时过滤，评论/回复计数直接读 MySQL，关系变更复用现有前端查询失效与 Feed 缓存失效逻辑。
 
 图片上传先写待关联记录，再原子写入本地文件；发帖、编辑、删除与图片状态在同一个 MySQL 事务内提交。待关联图片超过 `media.draft_ttl` 或图片被移除/帖子被删除后，后台 worker 先删文件再删数据库记录，失败按周期重试。上传需要限流 Redis；媒体目录不可用时上传和读取返回 `503`。
 
-通知和 Feed 扇出异步完成，写请求成功时，通知或关注流可能尚未更新。收藏不产生通知；点赞或评论自己的帖子也不产生通知。取消点赞不撤回已有通知，重新点赞会产生新通知。
+通知和 Feed 扇出异步完成，写请求成功时，通知或关注流可能尚未更新。收藏不产生通知；帖子点赞或评论自己的帖子、点赞自己的评论、回复自己的评论也不产生通知。回复只通知直接父评论作者，帖子作者不会仅因有人回复别人楼层而收到通知。取消点赞不撤回已有通知，重新点赞会产生新通知；通知类型 `4` 为“回复了你的评论”，类型 `5` 为“赞了你的评论”，回复或点赞回复的通知附带 `root_id` 用于定位楼层。
 
 关注流在 Redis 中保存每位用户最多 500 条候选，读取时按 MySQL 当前关注关系和帖子状态过滤。缓存未就绪时从 MySQL 重建；翻页结束只表示当前候选窗口耗尽。
 
@@ -244,6 +249,7 @@ cp configs/config.example.yaml configs/config.yaml
 - 经反向代理部署时，需在 `app.trusted_proxies` 中配置可信代理 IP 或 CIDR。默认不信任代理转发头，限流使用直接连接的对端 IP。
 - 升级到账号扩展迁移后，旧 JWT 缺少 `ver` Claim 会失效，用户需要重新登录。启用邮箱验证码/找回密码时需配置 `GOPULSE_AUTH_EMAIL_ENABLED=true`、`GOPULSE_AUTH_EMAIL_SECRET` 和 SMTP；启用 OAuth 时同时配置对应提供方客户端凭据，并在提供方登记 `{GOPULSE_AUTH_PUBLIC_API_BASE_URL}/api/v1/auth/oauth/{provider}/callback`。二维码与 OAuth 均使用 `GOPULSE_AUTH_WEB_BASE_URL`、`GOPULSE_AUTH_PUBLIC_API_BASE_URL`，不会从请求 Host 推导。
 - 升级到关系扩展需执行 000004 迁移（新增 5 张表，不回填历史数据）；已有双向关注自动视为互关好友。旧前端仍可正常调用关注接口，新字段为向后兼容的附加字段。详细规则与设计见 [关系扩展功能实现计划](plan/GoPulse-关系扩展功能实现.md)。
+- 升级到互动扩展需执行 000005 迁移（`comments` 扩列、新增 `comment_likes` 表与 `notifications.root_id`）；既有评论自动视为一级评论，无需回填。新增 `comment_reply_created`/`comment_like_created` 事件与通知类型 `4/5`，需要新消费者支持并完成通知队列绑定；旧消费者遇到未知事件类型会转入死信队列，因此升级时需先暂停入口流量、停止全部旧实例，再启动新版本并确认迁移与绑定后恢复流量，保留队列、DLQ 与 Outbox 数据。前端与后端需同步升级，旧前端不认识通知类型 `4/5`。
 - 从只支持关注事件的旧版本升级时，不能与新增点赞、评论事件的版本混合滚动发布。必须先暂停入口流量、停止全部旧实例，再启动新实例；保留队列、绑定、死信和 Outbox 数据。回滚版本也必须支持这些事件的解码、消费、绑定和可靠投递规则。Feed 队列与绑定同样需要保留。
 
 ## 开发与检查

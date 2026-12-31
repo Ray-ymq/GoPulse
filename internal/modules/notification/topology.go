@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// QueueName 是通知消费队列，绑定 follow_created、like_created 与 comment_created。
+	// QueueName 是通知消费队列，绑定通知类事件。
 	QueueName = "gopulse.notifications"
 	// DLQName 是永久失败消息的死信队列。
 	DLQName = "gopulse.notifications.dlq"
@@ -27,6 +27,8 @@ var notifyTypes = []outbox.Type{
 	outbox.TypeFollowCreated,
 	outbox.TypeLikeCreated,
 	outbox.TypeCommentCreated,
+	outbox.TypeCommentReplyCreated,
+	outbox.TypeCommentLikeCreated,
 }
 
 // topology 保存一组通知资源名称，使消费者可以使用独立的测试资源。

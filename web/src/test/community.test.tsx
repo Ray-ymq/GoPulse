@@ -14,6 +14,7 @@ import { http as mockHttp, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { http, request } from '../api/http'
 import { queryClient } from '../app/queryClient'
+import { commentsKey } from '../features/comments'
 import { AuthProvider, acceptLogin } from '../auth/AuthProvider'
 import { session, sessionKey } from '../auth/session'
 import { PostCard } from '../components/PostCard'
@@ -132,8 +133,21 @@ const submissionCases = [
     draftName: `comment:${post.id}`,
     warning: '评论可能已经发布，请先确认再重试。',
     result: {
-      comment: { ...post, id: '2131807509009141762', content: '提交正文' },
+      comment: {
+        ...post,
+        id: '2131807509009141762',
+        content: '提交正文',
+        root_id: null,
+        parent_id: null,
+        reply_to_user: null,
+        reply_count: 0,
+        like_count: 0,
+        liked: false,
+        preview_replies: [],
+        relation: null,
+      },
       comment_count: 1,
+      root: null,
     },
   },
 ]
@@ -230,7 +244,19 @@ it.each(
 it('评论发布成功后，迟到的旧列表不能覆盖新评论', async () => {
   const gate = deferred(),
     started = deferred()
-  const comment = { ...post, id: '2131807509009141762', content: '新评论' }
+  const comment = {
+    ...post,
+    id: '2131807509009141762',
+    content: '新评论',
+    root_id: null,
+    parent_id: null,
+    reply_to_user: null,
+    reply_count: 0,
+    like_count: 0,
+    liked: false,
+    preview_replies: [],
+    relation: null,
+  }
   renderSubmission('comment')
   await screen.findByText('还没有评论。')
   server.use(
@@ -240,7 +266,9 @@ it('评论发布成功后，迟到的旧列表不能覆盖新评论', async () =
       return HttpResponse.json({ data: { items: [], next_cursor: null } })
     }),
     mockHttp.post('http://localhost/api/v1/posts/:id/comments', () =>
-      HttpResponse.json({ data: { comment, comment_count: 1 } }),
+      HttpResponse.json({
+        data: { comment, comment_count: 1, root: null },
+      }),
     ),
   )
   await userEvent.click(
@@ -250,19 +278,19 @@ it('评论发布成功后，迟到的旧列表不能覆盖新评论', async () =
   await userEvent.type(screen.getByLabelText('发表评论'), '新评论')
   await userEvent.click(screen.getByRole('button', { name: '发表评论' }))
   await screen.findByText('新评论')
-  expect(queryClient.getQueryState(['comments', post.id])?.fetchStatus).toBe(
+  expect(queryClient.getQueryState(commentsKey(post.id))?.fetchStatus).toBe(
     'idle',
   )
   gate.resolve()
   await waitFor(() =>
-    expect(queryClient.getQueryState(['comments', post.id])?.fetchStatus).toBe(
+    expect(queryClient.getQueryState(commentsKey(post.id))?.fetchStatus).toBe(
       'idle',
     ),
   )
   expect(screen.getByRole('heading', { name: '评论 1' })).toBeInTheDocument()
   expect(screen.getByText('新评论')).toBeInTheDocument()
   expect(screen.queryByText('还没有评论。')).toBeNull()
-  expect(queryClient.getQueryData(['comments', post.id])).toMatchObject({
+  expect(queryClient.getQueryData(commentsKey(post.id))).toMatchObject({
     pages: [{ items: [comment] }],
   })
 })

@@ -94,12 +94,30 @@ export interface Post {
   edited_at?: string | null
   images?: PostImage[]
 }
+export interface CommentRelation {
+  mutual: boolean
+  friend_status: 'none' | 'incoming' | 'outgoing' | 'friends'
+  group: GroupRef | null
+}
 export interface Comment {
   id: string
   post_id: string
   content: string
   author: Author
+  root_id: string | null
+  parent_id: string | null
+  reply_to_user: Author | null
+  reply_count: number
+  like_count: number
+  liked: boolean
+  preview_replies: Comment[]
+  relation: CommentRelation | null
   created_at: string
+}
+export interface CreateCommentResult {
+  comment: Comment
+  comment_count: number
+  root: { id: string; reply_count: number } | null
 }
 export interface Page<T> {
   items: T[]
@@ -111,10 +129,11 @@ export interface Interaction {
 }
 export interface Notification {
   id: string
-  type: 1 | 2 | 3
+  type: 1 | 2 | 3 | 4 | 5
   actor: Author
   post_id?: string
   comment_id?: string
+  root_id?: string
   is_read: boolean
   created_at: string
 }

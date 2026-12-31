@@ -4,7 +4,7 @@
 
 ## 表总览
 
-当前迁移共 16 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间；关系扩展新增 `user_blocks`、`user_mutes`、`friend_groups`、`friend_group_members` 与 `friend_requests`。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+当前迁移共 17 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间；关系扩展新增 `user_blocks`、`user_mutes`、`friend_groups`、`friend_group_members` 与 `friend_requests`；互动扩展新增 `comment_likes`，并为 `comments` 增加楼层、回复与点赞计数字段，为 `notifications` 增加 `root_id`。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
 
 | 表名 | 作用 |
 |---|---|
@@ -13,8 +13,9 @@
 | `follows` | 有效关注关系 |
 | `post_likes` | 有效点赞关系 |
 | `post_collects` | 有效收藏关系 |
-| `comments` | 一级评论 |
-| `notifications` | 通知明细与已读状态 |
+| `comments` | 一级评论与楼中楼回复，含回复数与点赞计数 |
+| `comment_likes` | 有效评论点赞关系 |
+| `notifications` | 通知明细与已读状态（含楼层定位 `root_id`） |
 | `outbox_events` | 待投递和已投递的业务事件 |
 | `user_oauth_identities` | 第三方登录身份，不保存提供方令牌 |
 | `email_tasks` | 邮箱验证码投递任务 |
@@ -148,9 +149,9 @@ CREATE TABLE comments (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论表';
 ```
 
-- `post_id` 关联帖子，`user_id` 关联评论者；基线只保存一级评论，没有父评论或回复字段。
-- `status`：0 正常，1 已删除；删除后保留原记录，只有正常评论计入 `posts.comment_count`。
-- `idx_post(post_id, id)` 支撑帖子评论列表，按评论 ID 正序展示；`idx_user(user_id, id)` 支撑用户评论列表。
+- 基线 `post_id` 关联帖子，`user_id` 关联评论者；迁移 000005 增加 `root_id`、`parent_id`、`reply_to_user_id`、`like_count`、`reply_count` 与 `idx_post_root(post_id, root_id, id)`、`idx_root(root_id, id)`。一级评论 `root_id = 0`、`parent_id = 0`、`reply_to_user_id = 0`；回复的 `root_id` 指向所属一级评论，`parent_id` 指向直接父评论，`reply_to_user_id` 为直接父评论作者。`reply_count` 只在 `root_id = 0` 的一级评论上统计正常回复数，回复恒为 0；`like_count` 是评论点赞数的冗余计数。
+- `status`：0 正常，1 已删除；删除后保留原记录，只有正常评论计入 `posts.comment_count`。评论/回复 ID 的毫秒时间写入 `created_at`，与按 ID 正序一致。
+- `idx_post(post_id, id)` 支撑帖子评论列表；`idx_post_root` 支撑帖子一级评论列表；`idx_root` 支撑楼层回复列表；`idx_user(user_id, id)` 支撑用户评论列表。详见第 15 节。
 
 ## 7. notifications — 通知
 
@@ -159,9 +160,10 @@ CREATE TABLE notifications (
   id          BIGINT UNSIGNED NOT NULL COMMENT '复用通知类outbox事件ID，重投不变',
   receiver_id BIGINT UNSIGNED NOT NULL COMMENT '接收者ID（被赞/被评论/被关注的人）',
   actor_id    BIGINT UNSIGNED NOT NULL COMMENT '触发者ID',
-  type        TINYINT UNSIGNED NOT NULL COMMENT '1 点赞 2 评论 3 关注',
+  type        TINYINT UNSIGNED NOT NULL COMMENT '1 点赞 2 评论 3 关注 4 回复评论 5 点赞评论',
   post_id     BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关帖子，可为 0',
   comment_id  BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关评论，可为 0',
+  root_id     BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '相关评论所属一级评论ID，0 表示无或本身为一级评论',
   is_read     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 未读 1 已读',
   created_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
@@ -171,8 +173,8 @@ CREATE TABLE notifications (
 ```
 
 - `id` 复用通知类 outbox 事件 ID，同一事件重投沿用同一主键。基线每个通知事件只有一个接收者，主键即可作为去重约束。
-- `receiver_id`、`actor_id` 分别关联接收者和触发者；`type`：1 点赞，2 评论，3 关注。
-- `post_id = 0` 表示没有关联帖子，`comment_id = 0` 表示没有关联评论；0 是无关联的占位值。
+- `receiver_id`、`actor_id` 分别关联接收者和触发者；`type`：1 帖子点赞，2 帖子评论，3 关注，4 回复评论，5 点赞评论。迁移 000005 增加 `root_id`：类型 4 为所属一级评论 ID，类型 5 在评论为回复时为所属一级评论 ID，一级评论点赞、帖子点赞与关注通知为 0。
+- `post_id = 0` 表示没有关联帖子，`comment_id = 0` 表示没有关联评论，`root_id = 0` 表示无或本身为一级评论；0 是无关联的占位值。
 - `is_read`：0 未读，1 已读；通知保留明细，不因取消点赞、取消关注或删除评论而撤回。
 - 写入使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id`：重复投递命中主键时不做任何修改，因此既不会产生重复行，也不会把已读改回未读、不会改写 `created_at`。
 - `created_at` 保存事件创建时间；通知 ID 排序表示事件顺序，不表示异步通知实际入库顺序。
@@ -203,8 +205,10 @@ CREATE TABLE outbox_events (
 |---|---|---|
 | `post_created` | 帖子创建 | `post_id`、`actor_id`、`published_at_ms` |
 | `like_created` | 对另一位用户的帖子新增点赞 | `post_id`、`actor_id`、`receiver_id` |
-| `comment_created` | 对另一位用户的帖子新增评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
+| `comment_created` | 对另一位用户的帖子新增一级评论 | `post_id`、`comment_id`、`actor_id`、`receiver_id` |
 | `follow_created` | 新增关注 | `actor_id`（关注者）、`receiver_id`（被关注者） |
+| `comment_reply_created` | 回复另一位用户的评论 | `post_id`、`comment_id`（新回复）、`root_id`、`parent_id`、`actor_id`、`receiver_id`（直接父评论作者） |
+| `comment_like_created` | 对另一位用户的评论新增点赞 | `post_id`、`comment_id`、`root_id`（一级评论为 `"0"`）、`actor_id`、`receiver_id`（被点赞评论作者） |
 
 ### 事件写入时机与事务边界
 
@@ -274,7 +278,7 @@ queue gopulse.notifications.dlq
 | 消费写入 | 以事件 ID 为主键幂等插入，重复投递不改变已有行 |
 | 失败处理 | 暂时错误 nack 后重新入队并指数退避；不可重试的错误 reject 进死信队列 |
 
-- 通知队列绑定三类事件：`follow_created` → `notifications.type = 3`，`like_created` → `1`（写 `post_id`），`comment_created` → `2`（写 `post_id` 与 `comment_id`）。绑定可增量声明，已有队列不需要删除重建。
+- 通知队列绑定五类通知事件：`follow_created` → `notifications.type = 3`，`like_created` → `1`（写 `post_id`），`comment_created` → `2`（写 `post_id` 与 `comment_id`，`root_id = 0`），`comment_reply_created` → `4`（写 `post_id`、`comment_id`、`root_id`），`comment_like_created` → `5`（写 `post_id`、`comment_id`、`root_id`）。绑定可增量声明，已有队列不需要删除重建。
 - 四类事件的 `mandatory` 均为 `true`（无绑定或队列缺失时消息被退回，不标记已发送）；`post_created` 绑定 Feed 队列，其余三类绑定通知队列。因此运行中删除对应队列绑定不会丢失事件，恢复绑定后会自动补投；缺失绑定期间待发送事件会占用 relay 队头。
 - 消费端兜底：`actor_id == receiver_id` 的事件直接 ack，不写通知；正常链路不会产生这类事件。
 - 投递是**至少一次**语义：标记前进程崩溃会导致重发，`status = 1` 只表示 RabbitMQ 已确认接收，不表示消费者已处理完成。幂等由 `notifications` 的主键保证。
@@ -486,3 +490,37 @@ CREATE TABLE friend_requests (
 - `friend_requests`：状态 0 待处理、1 已接受、2 已拒绝、3 已取消。`user_low` / `user_high` 保存无序用户对，`pending_flag` 仅在待处理时为 1，`uk_pending_pair` 保证同一对用户最多一条待处理申请（不区分方向），已处理记录不受唯一约束，可再次申请。接受申请在同一事务内补齐双向关注，只为实际新增的关注边写入 `follow_created` 事件；拒绝与撤回不写事件。
 - 关系写事务统一按用户 ID 升序锁定相关账号行（`FOR UPDATE`），与账号注销、关注、好友分组设置及通知写入（`FOR SHARE`）串行化。拉黑与接受好友申请提交成功后失效双方 Feed 缓存；屏蔽不失效缓存，读取时实时过滤。
 - 注销清理 worker 按批删除该用户的 `friend_group_members`、`friend_groups`、`friend_requests`、`user_blocks` 与 `user_mutes` 行。
+
+## 15. 互动扩展（迁移 000005）
+
+`000005_interaction_extensions` 为 `comments` 增加楼层与计数字段，新增 `comment_likes` 表，并为 `notifications` 增加 `root_id`。`down` 会删除 `comment_likes` 与新增列，丢失评论回复与评论点赞数据。
+
+```sql
+ALTER TABLE comments
+  ADD COLUMN root_id          BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  ADD COLUMN parent_id        BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  ADD COLUMN reply_to_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  ADD COLUMN like_count       INT UNSIGNED    NOT NULL DEFAULT 0,
+  ADD COLUMN reply_count      INT UNSIGNED    NOT NULL DEFAULT 0,
+  ADD KEY idx_post_root (post_id, root_id, id),
+  ADD KEY idx_root (root_id, id);
+
+CREATE TABLE comment_likes (
+  id         BIGINT UNSIGNED NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL,
+  comment_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3)     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_comment (user_id, comment_id),
+  KEY idx_comment (comment_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论点赞表';
+
+ALTER TABLE notifications
+  ADD COLUMN root_id BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER comment_id;
+```
+
+- `comment_likes`：`uk_user_comment` 保证同一用户对同一评论最多一条有效点赞并支撑存在性判断；`idx_comment` 支撑评论维度的关系检查。取消点赞物理删除关系，重新点赞建立新关系。
+- `comments.reply_count` 只在 `root_id = 0` 的一级评论上统计正常回复数；`comments.like_count` 统计评论点赞数；`posts.comment_count` 统计帖子下全部正常评论（含回复）。所有计数仍以 MySQL 为唯一权威来源，不引入 Redis 计数。
+- 评论/回复写事务先按用户 ID 升序 `FOR SHARE` 锁定操作者与相关作者账号行并复核操作者状态与 `auth_version`；随后按“一级评论 → 回复 → 帖子”的顺序锁定已有评论与帖子行，再写 outbox 并通过 `FOR SHARE` 回读计数。评论点赞重复分支先确认关系存在，再锁定目标评论与所属帖子复核可见性。
+- 账号注销清理事务使用 `READ COMMITTED`：先删除本人发起的评论点赞/帖子点赞/收藏并暂存计数变化，再按 ID 升序锁定相关楼层与回复，完成全部评论软删除、楼层回复数与评论点赞数修正后才锁定帖子修正帖子计数与软删除本人帖子，最后清理其余数据并写入 `purged_at`。
+- 评论区 `relation` 字段按当前页作者 ID 批量查询双向关注、分组归属与待处理好友申请，不逐条查询；分组名只返回给当前浏览者本人。

@@ -1,8 +1,10 @@
 import { queryClient } from '../app/queryClient'
 import { session } from '../auth/session'
 
-const publicQueries = new Set(['user', 'user-posts', 'post', 'hot', 'comments'])
+const publicQueries = new Set(['user', 'user-posts', 'post', 'hot'])
 const sessionQueries = new Set([
+  'comments',
+  'comment-replies',
   'relations',
   'user-relation',
   'follow',

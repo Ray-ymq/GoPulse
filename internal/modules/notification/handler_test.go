@@ -158,6 +158,9 @@ func TestListReturnsNotifications(t *testing.T) {
 	if item.PostID != nil || item.CommentID != nil {
 		t.Errorf("关注通知不应返回 post_id/comment_id: %+v", item)
 	}
+	if strings.Contains(string(env.Data), `"root_id"`) {
+		t.Errorf("root_id 为 0 时应省略: %s", env.Data)
+	}
 	if item.IsRead {
 		t.Error("新通知应为未读")
 	}
@@ -171,6 +174,37 @@ func TestListReturnsNotifications(t *testing.T) {
 	// 仓储按 limit + 1 查询，接收者 ID 来自鉴权上下文。
 	if len(store.listParams) != 1 || store.listParams[0].Limit != 21 || store.listParams[0].ReceiverID != 7 {
 		t.Errorf("查询参数不符: %+v", store.listParams)
+	}
+}
+
+func TestListReturnsRootIDWhenPresent(t *testing.T) {
+	item := testItem(9001, 11)
+	item.Notification.Type = TypeReply
+	item.Notification.PostID = 500
+	item.Notification.CommentID = 600
+	item.Notification.RootID = 700
+	store := &fakeStore{items: []Item{item}}
+	engine := newHandlerEngine(t, store, 7)
+
+	_, env := doRequest(t, engine, http.MethodGet, "/api/v1/notifications")
+	var page struct {
+		Items []struct {
+			Type      int     `json:"type"`
+			PostID    *string `json:"post_id"`
+			CommentID *string `json:"comment_id"`
+			RootID    *string `json:"root_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(env.Data, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("items = %+v", page.Items)
+	}
+	got := page.Items[0]
+	if got.Type != int(TypeReply) || got.PostID == nil || *got.PostID != "500" ||
+		got.CommentID == nil || *got.CommentID != "600" || got.RootID == nil || *got.RootID != "700" {
+		t.Errorf("item = %+v", got)
 	}
 }
 

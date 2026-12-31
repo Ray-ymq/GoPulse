@@ -10,7 +10,7 @@ import (
 	"gopulse/internal/response"
 )
 
-// Handler 处理点赞、收藏与评论相关的 HTTP 请求。
+// Handler 处理点赞、收藏、评论与评论点赞相关的 HTTP 请求。
 type Handler struct {
 	svc *Service
 }
@@ -76,9 +76,9 @@ func (h *Handler) Uncollect(c *gin.Context) {
 	response.OK(c, newCollectStateResponse(*state))
 }
 
-// CreateComment 处理 POST /api/v1/posts/:postId/comments。评论不幂等。
+// CreateComment 处理 POST /api/v1/posts/:postId/comments。评论与回复都不幂等。
 func (h *Handler) CreateComment(c *gin.Context) {
-	identity, postID, ok := h.resolve(c)
+	_, postID, ok := h.resolve(c)
 	if !ok {
 		return
 	}
@@ -95,9 +95,9 @@ func (h *Handler) CreateComment(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.CreateComment(c.Request.Context(), identity.UserID, postID, in)
+	result, err := h.svc.CreateComment(c.Request.Context(), postID, in)
 	if err != nil {
-		h.failComment(c, err)
+		h.failComment(c, err, in.ParentID != nil)
 		return
 	}
 	response.OK(c, newCreateCommentResponse(*result))
@@ -117,6 +117,62 @@ func (h *Handler) ListComments(c *gin.Context) {
 		return
 	}
 	response.OK(c, newCommentPageResponse(*page))
+}
+
+// ListReplies 处理 GET /api/v1/posts/:postId/comments/:commentId/replies，公开接口。
+func (h *Handler) ListReplies(c *gin.Context) {
+	postID, err := parsePathID(c.Param("postId"), "postId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	commentID, err := parsePathID(c.Param("commentId"), "commentId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	page, err := h.svc.ListReplies(c.Request.Context(), postID, commentID, pageInput(c))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, newCommentPageResponse(*page))
+}
+
+// LikeComment 处理 PUT /api/v1/comments/:commentId/like，幂等。
+func (h *Handler) LikeComment(c *gin.Context) {
+	if _, ok := h.identity(c); !ok {
+		return
+	}
+	commentID, err := parsePathID(c.Param("commentId"), "commentId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	state, err := h.svc.LikeComment(c.Request.Context(), commentID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, newLikeStateResponse(*state))
+}
+
+// UnlikeComment 处理 DELETE /api/v1/comments/:commentId/like，幂等。
+func (h *Handler) UnlikeComment(c *gin.Context) {
+	if _, ok := h.identity(c); !ok {
+		return
+	}
+	commentID, err := parsePathID(c.Param("commentId"), "commentId")
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	state, err := h.svc.UnlikeComment(c.Request.Context(), commentID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, newLikeStateResponse(*state))
 }
 
 // State 处理 GET /api/v1/posts/:postId/interaction，返回当前用户的点赞与收藏状态。
@@ -195,10 +251,14 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	h.failWith(c, err, "提交结果未知，请确认后再重试")
 }
 
-// failComment 与 fail 相同，但提交结果未知时额外提示评论可能已创建：
-// 点赞与收藏幂等，重试安全；发表评论重试可能产生重复评论与重复通知。
-func (h *Handler) failComment(c *gin.Context, err error) {
-	h.failWith(c, err, "提交结果未知，评论可能已创建，请确认后再重试")
+// failComment 与 fail 相同，但提交结果未知时额外提示评论或回复可能已创建：
+// 发表评论不幂等，重试可能产生重复内容与重复通知。
+func (h *Handler) failComment(c *gin.Context, err error, reply bool) {
+	message := "提交结果未知，评论可能已创建，请确认后再重试"
+	if reply {
+		message = "提交结果未知，回复可能已创建，请确认后再重试"
+	}
+	h.failWith(c, err, message)
 }
 
 func (h *Handler) failWith(c *gin.Context, err error, uncertainMessage string) {
@@ -209,8 +269,14 @@ func (h *Handler) failWith(c *gin.Context, err error, uncertainMessage string) {
 		response.Fail(c, response.ErrBadRequest.WithMessage(validation.Message))
 	case errors.Is(err, ErrNotFound):
 		response.Fail(c, response.ErrNotFound.WithMessage("帖子不存在"))
+	case errors.Is(err, ErrCommentNotFound):
+		response.Fail(c, response.ErrNotFound.WithMessage("评论不存在"))
 	case errors.Is(err, ErrUserNotFound):
 		response.Fail(c, response.ErrNotFound.WithMessage("用户不存在"))
+	case errors.Is(err, ErrAccountUnauthorized):
+		response.Fail(c, response.ErrUnauthorized)
+	case errors.Is(err, ErrAccountForbidden):
+		response.Fail(c, response.ErrForbidden.WithMessage("账号不可用或没有操作权限"))
 	case errors.Is(err, ErrCommitUncertain):
 		// 提交报错时结果可能未知，明确提示客户端重试前先确认。
 		response.Fail(c, response.ErrUnavailable.WithMessage(uncertainMessage).WithCause(err))

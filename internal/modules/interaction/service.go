@@ -8,6 +8,7 @@ import (
 
 	"github.com/bwmarrin/snowflake"
 
+	"gopulse/internal/auth"
 	"gopulse/internal/config"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/outbox"
@@ -28,10 +29,20 @@ type Store interface {
 	Collect(ctx context.Context, c *Collect) (int64, error)
 	// Uncollect 在单个事务内删除收藏关系并减少计数，返回最新计数。
 	Uncollect(ctx context.Context, userID, postID int64) (int64, error)
-	// CreateComment 在单个事务内写入评论、计数与事件，返回写入后的评论数。
-	CreateComment(ctx context.Context, c *Comment, ev *outbox.Event) (int64, error)
-	// ListComments 按评论 ID 正序返回评论。
+	// ParentTarget 预检父评论可见性，返回直接父评论信息。
+	ParentTarget(ctx context.Context, postID, parentID int64) (*ParentTarget, error)
+	// CommentTarget 预检评论点赞目标可见性。
+	CommentTarget(ctx context.Context, commentID int64) (*CommentTarget, error)
+	// CreateComment 在单个事务内写入评论/回复、计数与事件。
+	CreateComment(ctx context.Context, params CreateCommentParams) (*CreateCommentOutcome, error)
+	// ListComments 按评论 ID 正序返回一级评论，含预览回复与关系信息。
 	ListComments(ctx context.Context, postID, cursor int64, limit int) ([]CommentItem, error)
+	// ListReplies 按回复 ID 正序返回楼层下的回复。
+	ListReplies(ctx context.Context, postID, rootID, cursor int64, limit int) ([]CommentItem, error)
+	// LikeComment 在单个事务内写入评论点赞关系、计数与事件。
+	LikeComment(ctx context.Context, like *CommentLike, ev *outbox.Event, actorVersion uint64, target CommentTarget) (int64, error)
+	// UnlikeComment 在单个事务内删除评论点赞关系并减少计数。
+	UnlikeComment(ctx context.Context, userID, commentID int64, actorVersion uint64) (int64, error)
 	// State 读取当前用户对单帖的点赞与收藏状态。
 	State(ctx context.Context, userID, postID int64) (bool, bool, error)
 	// LikedPosts 按点赞关系 ID 倒序返回帖子。
@@ -175,9 +186,9 @@ func (s *Service) State(ctx context.Context, actorID, postID int64) (*State, err
 	return &State{Liked: liked, Collected: collected}, nil
 }
 
-// CreateComment 发表评论。评论不幂等：重复提交会创建两条评论与两条事件。
-// 评论自己的帖子允许，但不产生通知事件。
-func (s *Service) CreateComment(ctx context.Context, actorID, postID int64, in CreateCommentInput) (*CommentResult, error) {
+// CreateComment 发表一级评论或回复。评论不幂等：重复提交会创建多条记录与多条事件。
+// 操作者身份从上下文读取，事务内会复核账号状态与 auth_version。
+func (s *Service) CreateComment(ctx context.Context, postID int64, in CreateCommentInput) (*CommentResult, error) {
 	if in.Content == nil {
 		return nil, invalid("评论内容不能为空")
 	}
@@ -185,17 +196,28 @@ func (s *Service) CreateComment(ctx context.Context, actorID, postID int64, in C
 	if err != nil {
 		return nil, err
 	}
+	var parentID int64
+	if in.ParentID != nil {
+		parentID, err = parsePositiveDecimal(*in.ParentID)
+		if err != nil {
+			return nil, invalid("parent_id 必须是正整数")
+		}
+	}
 
-	postAuthorID, err := s.targetAuthor(ctx, actorID, postID)
+	identity, ok := auth.IdentityFromContext(ctx)
+	if !ok || identity.UserID <= 0 {
+		return nil, ErrAccountUnauthorized
+	}
+	postAuthorID, err := s.targetAuthor(ctx, identity.UserID, postID)
 	if err != nil {
 		return nil, err
 	}
 	// 作者信息在写入前读取，提交成功后不再查询数据库。
-	author, err := s.repo.FindAuthor(ctx, actorID)
+	author, err := s.repo.FindAuthor(ctx, identity.UserID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			// 鉴权已确认账号存在，这里只用于兜底：作者行缺失时不落库。
-			return nil, ErrUserNotFound
+			// 事务内还会复核账号行；这里提前返回与事务一致的 401。
+			return nil, ErrAccountUnauthorized
 		}
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -207,40 +229,91 @@ func (s *Service) CreateComment(ctx context.Context, actorID, postID int64, in C
 	comment := &Comment{
 		ID:        id.Int64(),
 		PostID:    postID,
-		AuthorID:  actorID,
+		AuthorID:  identity.UserID,
 		Content:   content,
 		Status:    StatusNormal,
 		CreatedAt: createdAt,
 	}
 
-	// 事件 ID 单独生成，不复用评论 ID；作者是自己时不写事件。
+	if parentID == 0 {
+		// 一级评论：事件 ID 单独生成，作者是自己时不写事件。
+		var event *outbox.Event
+		if identity.UserID != postAuthorID {
+			event = &outbox.Event{
+				ID:        s.ids.Generate().Int64(),
+				Type:      outbox.TypeCommentCreated,
+				Payload:   outbox.NewCommentCreated(postID, comment.ID, identity.UserID, postAuthorID),
+				CreatedAt: createdAt,
+			}
+		}
+		outcome, err := s.repo.CreateComment(ctx, CreateCommentParams{
+			Comment:      comment,
+			Event:        event,
+			ActorVersion: identity.AuthVersion,
+			PostAuthorID: postAuthorID,
+		})
+		if err != nil {
+			return nil, mapCommentErr(err)
+		}
+		return &CommentResult{
+			Comment: CommentItem{
+				Comment:        *comment,
+				Author:         *author,
+				PreviewReplies: []CommentItem{},
+			},
+			CommentCount: outcome.CommentCount,
+		}, nil
+	}
+
+	// 回复：预检父评论以确定楼层与接收人；事务内重新锁定并复核。
+	parent, err := s.repo.ParentTarget(viewer.WithID(ctx, identity.UserID), postID, parentID)
+	if err != nil {
+		return nil, mapCommentErr(err)
+	}
+	rootID := parent.ID
+	if parent.RootID != 0 {
+		rootID = parent.RootID
+	}
+	comment.RootID = rootID
+	comment.ParentID = parent.ID
+	comment.ReplyToUserID = parent.AuthorID
+
 	var event *outbox.Event
-	if actorID != postAuthorID {
+	if identity.UserID != parent.AuthorID {
 		event = &outbox.Event{
 			ID:        s.ids.Generate().Int64(),
-			Type:      outbox.TypeCommentCreated,
-			Payload:   outbox.NewCommentCreated(postID, comment.ID, actorID, postAuthorID),
+			Type:      outbox.TypeCommentReplyCreated,
+			Payload:   outbox.NewCommentReplyCreated(postID, comment.ID, rootID, parent.ID, identity.UserID, parent.AuthorID),
 			CreatedAt: createdAt,
 		}
 	}
-
-	count, err := s.repo.CreateComment(ctx, comment, event)
-	switch {
-	case err == nil:
-		return &CommentResult{
-			Comment:      CommentItem{Comment: *comment, Author: *author},
-			CommentCount: count,
-		}, nil
-	case errors.Is(err, ErrNotFound):
-		return nil, ErrNotFound
-	case errors.Is(err, ErrCommitUncertain):
-		return nil, err
-	default:
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	outcome, err := s.repo.CreateComment(ctx, CreateCommentParams{
+		Comment:        comment,
+		Event:          event,
+		ActorVersion:   identity.AuthVersion,
+		PostAuthorID:   postAuthorID,
+		ParentAuthorID: parent.AuthorID,
+	})
+	if err != nil {
+		return nil, mapCommentErr(err)
 	}
+	replyTo := parent.Author
+	return &CommentResult{
+		Comment: CommentItem{
+			Comment:        *comment,
+			Author:         *author,
+			ReplyTo:        &replyTo,
+			PreviewReplies: []CommentItem{},
+		},
+		CommentCount: outcome.CommentCount,
+		Root: &RootRef{
+			ID:         rootID,
+			ReplyCount: outcome.RootReplyCount,
+		},
+	}, nil
 }
 
-// ListComments 按评论 ID 正序返回评论列表。所属帖子不可见时返回 ErrNotFound。
+// ListComments 按评论 ID 正序返回一级评论列表。所属帖子不可见时返回 ErrNotFound。
 func (s *Service) ListComments(ctx context.Context, postID int64, in ListInput) (*CommentPage, error) {
 	query, err := parsePage(in, s.page)
 	if err != nil {
@@ -258,14 +331,78 @@ func (s *Service) ListComments(ctx context.Context, postID int64, in ListInput) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
+	return newCommentPage(items, query.Limit), nil
+}
 
-	page := &CommentPage{Items: items}
-	if len(items) > query.Limit {
-		page.Items = items[:query.Limit]
-		cursor := items[query.Limit-1].Comment.ID
-		page.NextCursor = &cursor
+// ListReplies 返回指定一级评论下的回复列表。帖子不可见返回 ErrNotFound，
+// 楼层不存在或对浏览者不可见返回 ErrCommentNotFound。
+func (s *Service) ListReplies(ctx context.Context, postID, commentID int64, in ListInput) (*CommentPage, error) {
+	query, err := parsePage(in, s.page)
+	if err != nil {
+		return nil, err
 	}
-	return page, nil
+	if _, err := s.repo.TargetAuthor(ctx, postID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	items, err := s.repo.ListReplies(ctx, postID, commentID, query.Cursor, query.Limit+1)
+	if err != nil {
+		if errors.Is(err, ErrCommentNotFound) {
+			return nil, ErrCommentNotFound
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return newCommentPage(items, query.Limit), nil
+}
+
+// LikeComment 点赞评论。重复点赞幂等，自赞不写事件；目标不可见返回 ErrCommentNotFound。
+func (s *Service) LikeComment(ctx context.Context, commentID int64) (*LikeState, error) {
+	identity, ok := auth.IdentityFromContext(ctx)
+	if !ok || identity.UserID <= 0 {
+		return nil, ErrAccountUnauthorized
+	}
+	target, err := s.repo.CommentTarget(viewer.WithID(ctx, identity.UserID), commentID)
+	if err != nil {
+		return nil, mapCommentErr(err)
+	}
+	now := s.now().UTC().Truncate(time.Millisecond)
+	like := &CommentLike{
+		ID:        s.ids.Generate().Int64(),
+		UserID:    identity.UserID,
+		CommentID: commentID,
+		CreatedAt: now,
+	}
+	var event *outbox.Event
+	if identity.UserID != target.AuthorID {
+		event = &outbox.Event{
+			ID:        s.ids.Generate().Int64(),
+			Type:      outbox.TypeCommentLikeCreated,
+			Payload:   outbox.NewCommentLikeCreated(target.PostID, commentID, target.RootID, identity.UserID, target.AuthorID),
+			CreatedAt: now,
+		}
+	}
+	count, err := s.repo.LikeComment(ctx, like, event, identity.AuthVersion, *target)
+	switch {
+	case err == nil, errors.Is(err, errRelationExists):
+		return &LikeState{Liked: true, LikeCount: count}, nil
+	default:
+		return nil, mapCommentErr(err)
+	}
+}
+
+// UnlikeComment 取消评论点赞。未点赞同样成功，评论被软删除后仍可取消。
+func (s *Service) UnlikeComment(ctx context.Context, commentID int64) (*LikeState, error) {
+	identity, ok := auth.IdentityFromContext(ctx)
+	if !ok || identity.UserID <= 0 {
+		return nil, ErrAccountUnauthorized
+	}
+	count, err := s.repo.UnlikeComment(ctx, identity.UserID, commentID, identity.AuthVersion)
+	if err != nil {
+		return nil, mapCommentErr(err)
+	}
+	return &LikeState{Liked: false, LikeCount: count}, nil
 }
 
 // LikedPosts 按点赞时间倒序返回当前用户赞过的帖子，游标是关系 ID。
@@ -276,6 +413,17 @@ func (s *Service) LikedPosts(ctx context.Context, actorID int64, in ListInput) (
 // CollectedPosts 按收藏时间倒序返回当前用户收藏的帖子，游标是关系 ID。
 func (s *Service) CollectedPosts(ctx context.Context, actorID int64, in ListInput) (*PostPage, error) {
 	return s.listPosts(ctx, actorID, in, s.repo.CollectedPosts)
+}
+
+// newCommentPage 复用评论与回复列表的分页裁剪：多取一条判断下一页。
+func newCommentPage(items []CommentItem, limit int) *CommentPage {
+	page := &CommentPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		cursor := items[limit-1].Comment.ID
+		page.NextCursor = &cursor
+	}
+	return page
 }
 
 // listPosts 复用两个互动列表的分页逻辑：多取一条判断下一页，游标取关系 ID。
@@ -316,4 +464,18 @@ func (s *Service) targetAuthor(ctx context.Context, actorID, postID int64) (int6
 		return 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return authorID, nil
+}
+
+// mapCommentErr 保留业务错误与提交未知错误，其余依赖故障统一映射为 ErrUnavailable。
+func mapCommentErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrCommentNotFound),
+		errors.Is(err, ErrAccountUnauthorized), errors.Is(err, ErrAccountForbidden),
+		errors.Is(err, ErrCommitUncertain):
+		return err
+	default:
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 }

@@ -55,14 +55,14 @@ npm run preview
 
 ## 数据与会话
 
-- TanStack Query 管理公开缓存、会话缓存和游标分页。ID 与游标全程保留为字符串。
+- TanStack Query 管理公开缓存、会话缓存和游标分页。评论与回复缓存按会话隔离，退出或切换账号时清除旧缓存。ID 与游标全程保留为字符串。
 - `localStorage` 的 `gopulse.auth.v1` 只保存 Token 与到期时间。接口仅支持 Bearer，前端没有刷新 Token 的能力。
 - OAuth 只接收一次性兑换凭证，扫码轮询凭证只保存在创建页面的内存中；密码重置、邮箱绑定和注销成功后登录态版本失效，需要重新登录。
 - 每次替换或清理 Token 都递增会话版本。请求返回时检查原会话，旧响应不能清理新 Token 或修改新会话缓存。
 - 发帖和评论遇到网络失败、超时或任意 `5xx` 时保留输入，要求用户先核对结果，再明确选择重新提交。不会自动重试。
 - 发帖和编辑支持 JPEG/PNG 配图（每帖最多 9 张、单张 5 MiB），选图后立即上传待关联图片，请求体只携带有序图片 ID；图片选择与上传状态不跨刷新保存，未使用的服务端草稿由后端 TTL 清理。
 - 作者在帖子详情页编辑正文或图片列表，删除帖子后刷新相关列表与用户主页计数；编辑或删除结果未知时先重新读取帖子确认。
-- 登录失效时，正文草稿按用户 ID 写入 `sessionStorage` 的 `gopulse.drafts.v1`；成功提交、主动退出或切换用户后清理相应草稿。
+- 登录失效时，正文草稿按用户 ID 写入 `sessionStorage` 的 `gopulse.drafts.v1`。回复草稿还会在编辑时保存正文与结果未知状态，切换楼层预览和完整回复列表时恢复；成功提交、主动退出或切换用户后清理相应草稿。
 - 用户正文只通过 React 文本节点显示。禁止 `dangerouslySetInnerHTML`，不解析 Markdown 或 HTML。
 - 社区与开发页面都按 `plan/GoPulse-前端视觉预览.html` 的云白蓝主题重做，样式集中在 `src/styles/community.css`，通过 `.ui-root` 作用域隔离；`src/styles.css` 只保留全局基础重置，图标使用 `components/Icon.tsx` 中的 SVG sprite。
 

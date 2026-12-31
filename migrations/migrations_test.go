@@ -11,8 +11,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取迁移文件失败: %v", err)
 	}
-	if len(entries) != 8 {
-		t.Fatalf("迁移文件数量 = %d, want 8 (four up + four down): %v", len(entries), entries)
+	if len(entries) != 10 {
+		t.Fatalf("迁移文件数量 = %d, want 10 (five up + five down): %v", len(entries), entries)
 	}
 
 	up, err := FS.ReadFile("000001_init.up.sql")
@@ -80,5 +80,39 @@ func TestMigrationsEmbedded(t *testing.T) {
 	}
 	if got := strings.Count(string(down4), "DROP TABLE"); got != 5 {
 		t.Errorf("000004 down 迁移包含 %d 个 DROP TABLE, want 5", got)
+	}
+
+	up5, err := FS.ReadFile("000005_interaction_extensions.up.sql")
+	if err != nil {
+		t.Fatalf("读取 000005 up 迁移失败: %v", err)
+	}
+	if got := strings.Count(string(up5), "CREATE TABLE"); got != 1 {
+		t.Errorf("000005 up 迁移包含 %d 个 CREATE TABLE, want 1", got)
+	}
+	for _, want := range []string{
+		"root_id", "parent_id", "reply_to_user_id", "like_count", "reply_count",
+		"idx_post_root", "idx_root", "comment_likes", "uk_user_comment", "idx_comment",
+		"notifications", "root_id BIGINT UNSIGNED NOT NULL DEFAULT 0",
+	} {
+		if !strings.Contains(string(up5), want) {
+			t.Errorf("000005 up 迁移缺少 %s", want)
+		}
+	}
+	down5, err := FS.ReadFile("000005_interaction_extensions.down.sql")
+	if err != nil {
+		t.Fatalf("读取 000005 down 迁移失败: %v", err)
+	}
+	if got := strings.Count(string(down5), "DROP TABLE"); got != 1 {
+		t.Errorf("000005 down 迁移包含 %d 个 DROP TABLE, want 1", got)
+	}
+	for _, want := range []string{
+		"DROP TABLE IF EXISTS comment_likes",
+		"DROP COLUMN root_id", "DROP COLUMN parent_id", "DROP COLUMN reply_to_user_id",
+		"DROP COLUMN like_count", "DROP COLUMN reply_count",
+		"DROP KEY idx_root", "DROP KEY idx_post_root",
+	} {
+		if !strings.Contains(string(down5), want) {
+			t.Errorf("000005 down 迁移缺少 %s", want)
+		}
 	}
 }
