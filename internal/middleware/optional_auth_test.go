@@ -81,8 +81,8 @@ func TestOptionalAuthenticateFallsBackToAnonymous(t *testing.T) {
 		{name: "非 Bearer", header: "Basic abc", accounts: &fakeAccounts{status: user.StatusActive}},
 		{name: "篡改 Token", header: "Bearer " + token.Value + "x", accounts: &fakeAccounts{status: user.StatusActive}},
 		{
-			name:   "session 缺失",
-			header: "Bearer " + token.Value,
+			name:     "session 缺失",
+			header:   "Bearer " + token.Value,
 			accounts: &fakeAccounts{status: user.StatusActive},
 		},
 		{
