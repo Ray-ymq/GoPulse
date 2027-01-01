@@ -133,7 +133,7 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		images.GET("/:imageId", optionalAuth, mediaHandler.Get)
 		images.POST("",
 			middleware.IPRateLimit(mediaLimiter, mediaUploadIPKey, cfg.Media.Upload.IPLimit),
-			middleware.ExtendDeadline(cfg.Media.UploadTimeout),
+			middleware.UploadTimeout(cfg.Media.UploadTimeout),
 			middleware.BodyLimit(cfg.Media.MaxFileBytes+64*1024),
 			requireAuth,
 			middleware.UserRateLimit(mediaLimiter, mediaUploadUserKey, cfg.Media.Upload.UserLimit),

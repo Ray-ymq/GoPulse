@@ -382,9 +382,9 @@ CREATE TABLE email_tasks (
 - `account.deletion` worker 在事务内按批软删除该用户帖子/评论、删除关注/点赞/收藏/通知，并同步修正 `comment_count`、`like_count`、`collect_count`，完成后写入 `purged_at`；失败可重试且幂等。
 - Feed/热榜缓存中的旧候选由读取过滤和后续重建自然淘汰，不要求同步清空全部缓存。
 
-## 13. 内容扩展（迁移 000003）
+## 13. 内容扩展（迁移 000003、000007）
 
-`000003_post_extensions` 为 `posts` 增加 `edited_at`，并新增 `post_images`。既有纯文本帖子不需要回填：`edited_at` 为 `NULL`，读取响应中的 `images` 为 `[]`。
+`000003_post_extensions` 为 `posts` 增加 `edited_at`，并新增 `post_images`。既有纯文本帖子不需要回填：`edited_at` 为 `NULL`，读取响应中的 `images` 为 `[]`。`000007_media_upload_lifecycle` 为既有图片表增加 `upload_expires_at` 和 `idx_status_upload_deadline`，并将默认状态改为 3 上传中；既有记录的状态保持不变，新增列为 `NULL`。以下 SQL 展示执行两项迁移后的结构。
 
 ```sql
 ALTER TABLE posts
@@ -394,29 +394,32 @@ ALTER TABLE posts
 CREATE TABLE post_images (
   id          BIGINT UNSIGNED  NOT NULL COMMENT '图片ID（雪花ID）',
   user_id     BIGINT UNSIGNED  NOT NULL COMMENT '上传者，也是所属帖子作者',
-  post_id     BIGINT UNSIGNED  NULL COMMENT '所属帖子；待关联和待清理为 NULL',
+  post_id     BIGINT UNSIGNED  NULL COMMENT '所属帖子；上传中、待关联和待清理为 NULL',
   position    TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '帖子内顺序，从 0 开始',
   media_type  TINYINT UNSIGNED NOT NULL COMMENT '1 JPEG 2 PNG',
   width       INT UNSIGNED     NOT NULL COMMENT '处理后的宽',
   height      INT UNSIGNED     NOT NULL COMMENT '处理后的高',
   byte_size   INT UNSIGNED     NOT NULL COMMENT '处理后的文件字节数',
-  status      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 待关联 1 已关联 2 待清理',
+  status      TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT '0 待关联 1 已关联 2 待清理 3 上传中',
+  upload_expires_at DATETIME(3) NULL COMMENT '上传中请求的绝对截止时间；其他状态为 NULL',
   created_at  DATETIME(3)      NOT NULL,
   updated_at  DATETIME(3)      NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_post_position (post_id, position),
   KEY idx_owner_status (user_id, status),
-  KEY idx_status_updated (status, updated_at)
+  KEY idx_status_updated (status, updated_at),
+  KEY idx_status_upload_deadline (status, upload_expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='帖子图片及待清理文件';
 ```
 
-- 图片状态固定为 0 待关联、1 已关联、2 待清理；待关联和待清理行的 `post_id` 为 `NULL`，因此不受 `uk_post_position` 约束。唯一键保证每帖位置唯一并支撑按帖子读取图片。
+- 图片状态固定为 0 待关联、1 已关联、2 待清理、3 上传中；上传中、待关联和待清理行的 `post_id` 为 `NULL`，因此不受 `uk_post_position` 约束。唯一键保证每帖位置唯一并支撑按帖子读取图片；`status=3` 时 `upload_expires_at` 非空，其他状态该列为 `NULL`。
 - 图片文件保存在 `media.root` 本地目录，路径由图片 ID 与格式推导；数据库只保存处理后元数据，不保存原始文件名、EXIF 或原图。服务端重新编码后的内容不可变。
-- 上传先写入待关联行再写文件；文件写入失败会清理该行或由 TTL worker 兜底。待关联图片达到 `media.draft_ttl` 后清理，移除图片与删除帖子在业务事务内改为待清理，worker 先删文件再删行。
-- 写事务固定顺序为“用户行 → 帖子行 → 图片行”；发帖、编辑、删除在事务内锁定并复核 `users.status` 与 `auth_version`，图片行按 ID 升序锁定。文件 I/O 不参与数据库事务。
+- 上传按三阶段提交：准备事务锁定用户行并复核状态与版本，插入 `status=3` 上传中行并固定 `upload_expires_at`；路径创建事务再次锁定用户与图片、复核状态与截止时间后才会排他创建 `.upload-{id}.tmp`；文件在事务外写入并关闭后，完成事务再次复核并原子重命名为最终文件、改为 `status=0` 并清空 `upload_expires_at`。只有确认完成事务提交成功才返回图片 ID。失败收尾使用独立有限时长上下文把仍为 `status=3` 的行改为 `status=2`，收尾失败由截止时间清理兜底；完成事务提交结果未知时不得直接删除文件或撤销状态。
+- 待关联图片达到 `media.draft_ttl`、上传中记录到达 `upload_expires_at`，或移除图片/删除帖子/账号注销在业务事务内标记后，清理 worker 先在独立事务中用 `FOR UPDATE SKIP LOCKED` 锁定条件行并提交为 `status=2`（清空 `upload_expires_at`），再在另一事务中持有 `status=2` 图片行锁删除临时与最终文件并删除数据库行；文件缺失按已删除处理，任一文件删除失败保留记录下轮重试。目录扫描按分片轮转，使用保留读取位置的目录句柄分批回收无数据库记录的遗留文件。每轮最多枚举 `media.cleanup.batch_size` 个目录项，无关文件和子目录也计入预算；查库失败时不删除文件，并关闭句柄以便下轮重扫当前分片。扫描到末尾或 worker 停止时关闭句柄；进程重启后从头轮转。
+- 写事务固定顺序为“用户行 → 帖子行 → 图片行（按 ID 升序）”；发帖、编辑、删除、上传准备/路径创建/完成与注销清理均在事务内锁定并复核 `users.status` 与 `auth_version`（普通上传与业务写入用共享锁，注销清理用排他锁）。创建帖子的图片行在插入帖子前取得锁；解码、编码与文件字节写入不持有行锁；发帖、编辑和删除只改数据库状态，不执行文件 I/O。
 - `posts` 仍只做软删除；删除帖子不会删除评论、点赞、收藏、计数和通知，也不写新的 outbox 事件。Feed/热榜缓存仍只保存 ID，读取时过滤 `posts.status = 0` 并加载当前图片。
-- 图片公开读取必须同时满足 `post_images.status = 1`、`posts.status = 0` 且作者未注销；待关联、待清理和删除后的图片对公开接口不可见。成功响应使用不可变 ID 的 `ETag` 与 `Cache-Control: private, no-cache`，条件请求也要先完成可见性查询。
-- 账号注销 worker 在清理事务内把该账号所有图片置为待清理，不访问文件系统；已注销账号的图片同样在公开读取时被过滤。`down` 迁移只删除表与列，磁盘文件需手动清理。
+- 图片公开读取必须同时满足 `post_images.status = 1`、`posts.status = 0` 且作者未注销；上传中、待关联、待清理和删除后的图片对公开接口不可见。成功响应使用不可变 ID 的 `ETag` 与 `Cache-Control: private, no-cache`，条件请求也要先完成可见性查询；数据库记录存在但文件缺失返回 `503`。
+- 账号注销 worker 在清理事务内把该账号帖子图片、待关联和上传中图片统一置为待清理并清空 `upload_expires_at`，不访问文件系统；已注销账号的图片同样在公开读取时被过滤。回滚 `000007` 时，先将上传中记录改为待清理，再删除上传截止时间列和索引，并恢复默认状态 0；回滚 `000003` 时删除图片表与 `edited_at`。迁移不删除磁盘文件，全部回滚后的文件需手动清理。
 
 ## 14. 关系扩展（迁移 000004）
 

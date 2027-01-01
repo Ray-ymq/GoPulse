@@ -123,14 +123,14 @@ media:
   jpeg_quality: 85                 # JPEG 输出质量，1-100
   decode_concurrency: 2            # 同时解码/编码的图片数，1-16
   draft_ttl: 24h                   # 待关联图片保留时间
-  upload_timeout: 60s              # 图片上传请求的读写截止时间，不超过 5m
+  upload_timeout: 60s              # 上传处理上下文预算及连接读写截止时间，不超过 5m
   upload:
     window: 1m                     # 上传限流窗口，至少 1s
     ip_limit: 30                   # 每个 IP 在窗口内的上传次数
     user_limit: 30                 # 每个用户在窗口内的上传次数
   cleanup:
     interval: 10m                  # 图片清理 worker 周期
-    batch_size: 100                # 单批清理图片数，1-1000
+    batch_size: 100                # 单批清理图片数及每轮目录扫描项数上限，1-1000
 
 interaction:
   # 发表评论请求体的字节上限（16 KiB），只用于 POST /api/v1/posts/{postId}/comments。

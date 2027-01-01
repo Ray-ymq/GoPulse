@@ -203,7 +203,7 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 
 MySQL 保存账号、帖子、图片元数据与关联、关注、拉黑/屏蔽、好友分组与好友申请、互动、评论点赞、通知和 Outbox 事件；处理后的图片文件默认保存在本地 `data/media`（`media.root`）。业务数据与对应事件在同一事务中提交，再由 Relay 投递到 RabbitMQ。消息采用至少一次投递，消费者幂等处理。帖子事件进入 Feed 队列，关注、帖子点赞/评论、回复评论与评论点赞事件进入通知队列。图片读取必须经过 API 的可见性校验，不能把媒体目录配置成静态目录直接暴露。关系扩展与互动扩展不新增 Redis Key：拉黑与屏蔽在读取时按 MySQL 实时过滤，评论/回复计数直接读 MySQL，关系变更复用现有前端查询失效与 Feed 缓存失效逻辑。
 
-图片上传先写待关联记录，再原子写入本地文件；发帖、编辑、删除与图片状态在同一个 MySQL 事务内提交。待关联图片超过 `media.draft_ttl` 或图片被移除/帖子被删除后，后台 worker 先删文件再删数据库记录，失败按周期重试。上传需要限流 Redis；媒体目录不可用时上传和读取返回 `503`。
+图片上传分阶段提交：先复核账号状态与版本并写入“上传中”记录（记录本次请求的绝对截止时间），再在锁定用户与图片后创建临时路径、在事务外写入文件，最后复核并原子重命名、改为待关联状态；只有确认完成事务提交成功才返回图片 ID。发帖、编辑、删除与图片状态在同一个 MySQL 事务内提交，写事务按“用户行 → 帖子行 → 图片行（按 ID 升序）”加锁并复核账号状态和登录态版本。待关联图片超过 `media.draft_ttl`、上传中记录超过截止时间，或图片被移除/帖子被删除/账号注销后，后台 worker 先在独立事务中把记录提交为待清理，再在另一事务中持有图片行锁删除临时与最终文件并删除记录；单个文件删除失败保留记录按周期重试，同时按分片轮转扫描回收无数据库记录的遗留文件。目录扫描使用同一目录句柄跨批次续读，每轮最多枚举 `media.cleanup.batch_size` 个目录项，无关文件和子目录也计入预算；扫描结束或 worker 停止时关闭句柄。上传需要限流 Redis；媒体目录不可用时上传和读取返回 `503`，上传处理受 `media.upload_timeout` 上下文预算约束。
 
 通知和 Feed 扇出异步完成，写请求成功时，通知或关注流可能尚未更新。收藏不产生通知；帖子点赞或评论自己的帖子、点赞自己的评论、回复自己的评论也不产生通知。回复只通知直接父评论作者，帖子作者不会仅因有人回复别人楼层而收到通知。取消点赞不撤回已有通知，重新点赞会产生新通知；通知类型 `4` 为“回复了你的评论”，类型 `5` 为“赞了你的评论”，回复或点赞回复的通知附带 `root_id` 用于定位楼层。
 
@@ -247,6 +247,12 @@ cp configs/config.example.yaml configs/config.yaml
 | `GOPULSE_SNOWFLAKE_NODE_ID` | `1`，多实例必须各不相同，范围为 0～1023 |
 | `GOPULSE_MEDIA_ROOT` | 本地图片目录，开发默认 `data/media`，生产 compose 使用 `/var/lib/gopulse/media` |
 | `GOPULSE_MEDIA_MAX_FILE_BYTES` | 单张图片上限，默认 `5242880`（5 MiB） |
+| `GOPULSE_MEDIA_MAX_IMAGES_PER_POST` | 每帖最多图片数，默认 `9`（最大 9） |
+| `GOPULSE_MEDIA_MAX_SOURCE_PIXELS` / `GOPULSE_MEDIA_MAX_SOURCE_DIMENSION` | 原图像素与单边上限，默认 `25000000` / `8192` |
+| `GOPULSE_MEDIA_MAX_EDGE` / `GOPULSE_MEDIA_JPEG_QUALITY` | 处理后最长边与 JPEG 质量，默认 `2048` / `85` |
+| `GOPULSE_MEDIA_DECODE_CONCURRENCY` | 同时解码/编码图片数，默认 `2`（最大 16） |
+| `GOPULSE_MEDIA_DRAFT_TTL` / `GOPULSE_MEDIA_UPLOAD_TIMEOUT` | 待关联图片保留时间与上传上下文预算，默认 `24h` / `60s` |
+| `GOPULSE_MEDIA_UPLOAD_WINDOW` / `GOPULSE_MEDIA_UPLOAD_IP_LIMIT` / `GOPULSE_MEDIA_UPLOAD_USER_LIMIT` | 上传限流窗口与 IP/用户配额，默认 `1m` / `30` / `30` |
 | `GOPULSE_RELATION_PAGE_DEFAULT_LIMIT` / `GOPULSE_RELATION_PAGE_MAX_LIMIT` | 关系列表默认/最大每页条数，默认 `20` / `50`，最大不超过 100 |
 | `GOPULSE_SEARCH_READ_TIMEOUT` | 搜索查询单次总期限，默认 `5s` |
 | `GOPULSE_SEARCH_RATE_LIMIT_WINDOW` / `GOPULSE_SEARCH_RATE_LIMIT_IP_LIMIT` | 搜索 IP 限流窗口与配额，默认 `1m` / `60` |
@@ -262,7 +268,7 @@ cp configs/config.example.yaml configs/config.yaml
 
 - `make build` 生成 `bin/gopulse-server` 和 `bin/gopulse-migrate`；`make web-build` 生成 `web/dist/`。Go 服务不托管前端静态文件。
 - 生产环境需由静态文件服务托管前端，并将页面路由回退到 `index.html`。`/api`、`/healthz` 和 `/readyz` 应转发至后端；Vite 开发代理不包含在生产构建中。
-- 多实例部署必须让所有后端实例读写同一份媒体目录/持久卷；只挂载到单个实例时，其他实例上的图片读取会返回 `503`。生产 compose 已为 server 挂载 `gopulse-prod-media` 命名卷；备份和恢复要把 MySQL 与媒体卷作为同一份内容处理，不能只恢复数据库。升级到内容扩展后，需执行 000003 迁移，并为已有部署补充媒体卷；反向代理请求体上限和超时需不低于 `media.max_file_bytes` 与 `media.upload_timeout`，仓库的 Nginx 配置默认允许 6 MiB 与 60 秒。
+- 多实例部署必须让所有后端实例读写同一份媒体目录/持久卷；只挂载到单个实例时，其他实例上的图片读取会返回 `503`。生产 compose 已为 server 挂载 `gopulse-prod-media` 命名卷；备份和恢复要把 MySQL 与媒体卷作为同一份内容处理，不能只恢复数据库。升级到内容扩展后，需执行 000003 迁移，并为已有部署补充媒体卷。使用分阶段上传流程前，还需执行 000007 迁移，为已有图片表增加上传截止时间列与索引；反向代理请求体上限和超时需不低于 `media.max_file_bytes` 与 `media.upload_timeout`，仓库的 Nginx 配置默认允许 6 MiB 与 90 秒代理超时（高于默认 60 秒上传上下文预算），前端上传请求使用独立的 60 秒超时。
 - 经反向代理部署时，需在 `app.trusted_proxies` 中配置可信代理 IP 或 CIDR。默认不信任代理转发头，限流使用直接连接的对端 IP。
 - 升级到账号扩展迁移后，旧 JWT 缺少 `ver` Claim 会失效，用户需要重新登录。启用邮箱验证码/找回密码时需配置 `GOPULSE_AUTH_EMAIL_ENABLED=true`、`GOPULSE_AUTH_EMAIL_SECRET` 和 SMTP；启用 OAuth 时同时配置对应提供方客户端凭据，并在提供方登记 `{GOPULSE_AUTH_PUBLIC_API_BASE_URL}/api/v1/auth/oauth/{provider}/callback`。二维码与 OAuth 均使用 `GOPULSE_AUTH_WEB_BASE_URL`、`GOPULSE_AUTH_PUBLIC_API_BASE_URL`，不会从请求 Host 推导。
 - 升级到关系扩展需执行 000004 迁移（新增 5 张表，不回填历史数据）；已有双向关注自动视为互关好友。旧前端仍可正常调用关注接口，新字段为向后兼容的附加字段。详细规则与设计见 [关系扩展功能实现计划](plan/GoPulse-关系扩展功能实现.md)。

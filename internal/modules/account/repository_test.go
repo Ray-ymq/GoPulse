@@ -174,7 +174,7 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 		_, _ = db.Exec("DELETE FROM comments WHERE post_id IN (?, ?)", postA, postB)
 		_, _ = db.Exec("DELETE FROM post_likes WHERE post_id IN (?, ?)", postA, postB)
 		_, _ = db.Exec("DELETE FROM post_collects WHERE post_id IN (?, ?)", postA, postB)
-		_, _ = db.Exec("DELETE FROM post_images WHERE id IN (?, ?)", postA+8, postA+9)
+		_, _ = db.Exec("DELETE FROM post_images WHERE id IN (?, ?, ?)", postA+8, postA+9, postA+10)
 	})
 	if _, err := db.Exec(`
 		INSERT INTO comments (id, post_id, user_id, content, status, created_at)
@@ -203,10 +203,12 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 	}
 	if _, err := db.Exec(`
 		INSERT INTO post_images
-			(id, user_id, post_id, position, media_type, width, height, byte_size, status, created_at, updated_at)
-		VALUES (?, ?, ?, 0, 1, 1, 1, 1, 1, ?, ?),
-		       (?, ?, NULL, 0, 1, 1, 1, 1, 0, ?, ?)`,
+			(id, user_id, post_id, position, media_type, width, height, byte_size, status, upload_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, 0, 1, 1, 1, 1, 1, NULL, ?, ?),
+		       (?, ?, NULL, 0, 1, 1, 1, 1, 0, NULL, ?, ?),
+		       (?, ?, NULL, 0, 1, 1, 1, 1, 3, ?, ?, ?)`,
 		postA+8, userA, postA, now, now, postA+9, userA, now, now,
+		postA+10, userA, now.Add(time.Hour), now, now,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -241,8 +243,9 @@ func TestDeletionWorkerCleansData(t *testing.T) {
 	}
 	if err := db.QueryRow(`
 		SELECT COUNT(*) FROM post_images
-		WHERE id IN (?, ?) AND status = 2 AND post_id IS NULL`, postA+8, postA+9).
-		Scan(&remaining); err != nil || remaining != 2 {
+		WHERE id IN (?, ?, ?) AND status = 2 AND post_id IS NULL AND upload_expires_at IS NULL`,
+		postA+8, postA+9, postA+10).
+		Scan(&remaining); err != nil || remaining != 3 {
 		t.Fatalf("注销账号图片未标记待清理: %d %v", remaining, err)
 	}
 	var purged sql.NullTime

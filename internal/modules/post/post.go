@@ -60,8 +60,10 @@ var (
 	ErrUserNotFound = errors.New("用户不存在")
 	// ErrForbidden 表示当前用户不是帖子作者。
 	ErrForbidden = errors.New("无权操作该帖子")
-	// ErrAccountChanged 表示事务内复核时账号已不可写（注销、禁用或版本变化）。
+	// ErrAccountChanged 表示事务内复核时账号已不可写（注销或版本变化）。
 	ErrAccountChanged = errors.New("账号状态已变化")
+	// ErrAccountDisabled 表示事务内复核时账号已被禁用。
+	ErrAccountDisabled = errors.New("账号已禁用")
 	// ErrUnavailable 表示 MySQL 不可用等依赖故障。
 	ErrUnavailable = errors.New("依赖服务不可用")
 	// ErrCommitUncertain 表示事务提交报错，结果可能未知：数据库可能已提交，

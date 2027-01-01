@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -32,14 +33,19 @@ func UserRateLimit(limiter *auth.RateLimiter, key func(int64) string, limit int)
 	}
 }
 
-// ExtendDeadline 为本次请求延长读写截止时间，供图片上传等耗时接口使用。
-// 底层 ResponseWriter 不支持设置截止时间（例如测试记录器）时忽略错误。
-func ExtendDeadline(timeout time.Duration) gin.HandlerFunc {
+// UploadTimeout 从请求上下文派生本次上传的超时上下文并写回请求，
+// 同时把连接读写截止时间调整到该上下文的截止时间。
+// 上游更早的截止时间继续生效；底层 ResponseWriter 不支持设置截止时间时忽略错误。
+func UploadTimeout(timeout time.Duration) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		deadline := time.Now().Add(timeout)
-		controller := http.NewResponseController(c.Writer)
-		_ = controller.SetReadDeadline(deadline)
-		_ = controller.SetWriteDeadline(deadline)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		if deadline, ok := ctx.Deadline(); ok {
+			controller := http.NewResponseController(c.Writer)
+			_ = controller.SetReadDeadline(deadline)
+			_ = controller.SetWriteDeadline(deadline)
+		}
 		c.Next()
 	}
 }

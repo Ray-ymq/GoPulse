@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -53,6 +54,11 @@ func (r *Repository) Create(
 	if err := lockActiveUserTx(ctx, tx, actorID, authVersion); err != nil {
 		return err
 	}
+	// 创建帖子的图片行在插入帖子前按 ID 升序取得锁。
+	drafts, err := media.LockDraftsTx(ctx, tx, actorID, imageIDs)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO posts (id, user_id, content, like_count, comment_count, collect_count, status, created_at, updated_at)
 		VALUES (?, ?, ?, 0, 0, 0, 0, ?, ?)`,
@@ -60,7 +66,7 @@ func (r *Repository) Create(
 	); err != nil {
 		return fmt.Errorf("写入帖子: %w", err)
 	}
-	images, err := media.BindDraftsTx(ctx, tx, actorID, p.ID, imageIDs,
+	images, err := media.AttachDraftsTx(ctx, tx, p.ID, drafts, imageIDs,
 		time.Now().UTC().Truncate(time.Millisecond))
 	if err != nil {
 		return err
@@ -115,10 +121,27 @@ func (r *Repository) Update(
 		t := editedAt.Time
 		p.EditedAt = &t
 	}
-	currentImages, err := media.LockPostImagesTx(ctx, tx, postID)
+	currentIDs, err := loadPostImageIDsTx(ctx, tx, postID)
 	if err != nil {
 		return nil, err
 	}
+	unionIDs := append([]int64(nil), currentIDs...)
+	if patch.ImageIDsSet {
+		unionIDs = append(unionIDs, patch.ImageIDs...)
+	}
+	locked, err := media.LockImagesTx(ctx, tx, unionIDs)
+	if err != nil {
+		return nil, err
+	}
+	currentImages := make([]media.Image, 0, len(currentIDs))
+	for _, id := range currentIDs {
+		img, ok := locked[id]
+		if !ok || img.PostID != postID || img.Status != media.StatusAttached || img.UserID != actorID {
+			return nil, fmt.Errorf("帖子当前图片状态异常: %d", id)
+		}
+		currentImages = append(currentImages, img)
+	}
+	sort.Slice(currentImages, func(i, j int) bool { return currentImages[i].Position < currentImages[j].Position })
 	finalContent := p.Content
 	if patch.Content != nil {
 		finalContent = *patch.Content
@@ -144,7 +167,7 @@ func (r *Repository) Update(
 	finalImages := currentImages
 	if imagesChanged {
 		finalImages, err = media.ReplacePostImagesTx(
-			ctx, tx, actorID, postID, currentImages, finalIDs, now)
+			ctx, tx, actorID, postID, currentImages, finalIDs, locked, now)
 		if err != nil {
 			return nil, err
 		}
@@ -395,10 +418,37 @@ func lockActiveUserTx(ctx context.Context, tx *sql.Tx, userID int64, authVersion
 	if err != nil {
 		return fmt.Errorf("锁定账号: %w", err)
 	}
-	if status != 0 || version != authVersion {
+	if status == 2 || version != authVersion {
 		return ErrAccountChanged
 	}
+	if status != 0 {
+		return ErrAccountDisabled
+	}
 	return nil
+}
+
+func loadPostImageIDsTx(ctx context.Context, tx *sql.Tx, postID int64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id
+		FROM post_images
+		WHERE post_id = ? AND status = ?
+		ORDER BY id`, postID, media.StatusAttached)
+	if err != nil {
+		return nil, fmt.Errorf("读取帖子图片 ID: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取帖子图片 ID: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历帖子图片 ID: %w", err)
+	}
+	return ids, nil
 }
 
 func sameIDOrder(images []media.Image, ids []int64) bool {

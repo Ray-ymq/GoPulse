@@ -121,7 +121,7 @@ func (s *Service) Create(ctx context.Context, actor auth.Identity, in CreateInpu
 		if errors.Is(err, media.ErrImageUnavailable) {
 			return nil, invalid("图片不存在或不可用")
 		}
-		if errors.Is(err, ErrAccountChanged) {
+		if errors.Is(err, ErrAccountChanged) || errors.Is(err, ErrAccountDisabled) {
 			return nil, err
 		}
 		if errors.Is(err, ErrCommitUncertain) {
@@ -176,7 +176,8 @@ func (s *Service) Update(ctx context.Context, actor auth.Identity, postID int64,
 			return nil, invalid("图片不存在或不可用")
 		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) ||
-			errors.Is(err, ErrAccountChanged) || errors.Is(err, ErrCommitUncertain) {
+			errors.Is(err, ErrAccountChanged) || errors.Is(err, ErrAccountDisabled) ||
+			errors.Is(err, ErrCommitUncertain) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -189,7 +190,8 @@ func (s *Service) Delete(ctx context.Context, actor auth.Identity, postID int64)
 	err := s.repo.Delete(ctx, actor.UserID, actor.AuthVersion, postID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) ||
-			errors.Is(err, ErrAccountChanged) || errors.Is(err, ErrCommitUncertain) {
+			errors.Is(err, ErrAccountChanged) || errors.Is(err, ErrAccountDisabled) ||
+			errors.Is(err, ErrCommitUncertain) {
 			return err
 		}
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)

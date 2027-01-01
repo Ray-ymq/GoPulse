@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GoPulse API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     GoPulse 社交社区平台接口定义。当前包含基础检查、账号、公开用户主页、帖子、关注与关注状态、
     关系扩展（拉黑、屏蔽、互关好友分组与好友申请）、帖子图片、互动、热榜、通知与 Feed 接口。
@@ -304,8 +304,13 @@ paths:
         - 服务端按内容识别格式，校验原图尺寸与像素上限，应用 EXIF 方向、去除元数据、
           缩放到最长边 `media.max_edge` 后重新编码；不保存原始文件名与原图。
         - 请求体上限为文件上限加 multipart 协议开销，超限返回 `413`。
-          路由顺序为 IP 限流 → 请求体上限 → 鉴权 → 用户限流；Redis 不可用返回 `503`。
+          路由顺序为 IP 限流 → 上传超时上下文与连接读写截止时间 → 请求体上限 → 鉴权
+          → 用户限流；Redis 不可用返回 `503`。
+        - 上传上下文预算为 `media.upload_timeout`（默认 60 秒），等待解码信号量、图片处理、
+          文件写入和数据库事务都受其约束，超时或取消返回 `503`。上传先提交“上传中”记录，
+          文件就绪并完成事务提交后才进入待关联状态并返回图片 ID。
         - 上传成功后图片仍不可公开读取；本次不提供手动删除待关联图片的接口。
+          上传失败或超时的记录与文件由后台按截止时间或 `media.draft_ttl` 清理。
       operationId: uploadPostImage
       requestBody:
         required: true
@@ -353,10 +358,11 @@ paths:
         错误响应仍是统一 JSON 结构。
 
         - 只返回 `status = 1`、所属 `posts.status = 0` 且作者未注销的图片；
-          待关联、待清理、已删除帖子、已注销作者和不存在图片统一返回 `404`。
+          上传中、待关联、待清理、已删除帖子、已注销作者和不存在图片统一返回 `404`。
         - 成功响应带 `ETag`、`Cache-Control: private, no-cache` 和 `nosniff`；
           条件请求在完成可见性校验后才可能返回 `304`，删除后不会继续返回 `304`。
-        - 服务端不按文件名访问磁盘，公开读取不依赖存储目录暴露。
+        - 数据库记录存在但文件缺失属于存储异常，返回 `503`，不伪装为可缓存的 `404`。
+        - 服务端不按文件名访问磁盘，公开读取不依赖存储目录暴露；支持范围读取与条件请求。
       operationId: getPostImage
       security: []
       parameters:
@@ -3000,7 +3006,7 @@ components:
           schema:
             $ref: '#/components/schemas/Envelope'
     ServiceUnavailable:
-      description: MySQL、Redis 或媒体文件存储不可用，包括无法完成限流检查与事务提交结果未知（`50301`）
+      description: MySQL、Redis 或媒体文件存储不可用，包括上传处理超时、无法完成限流检查与事务提交结果未知（`50301`）
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'

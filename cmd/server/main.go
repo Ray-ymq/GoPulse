@@ -120,6 +120,7 @@ func run() error {
 		Config:    cfg.Media,
 	})
 	mediaWorker := media.NewCleanupWorker(db, mediaStore, cfg.Media, log)
+	release.add("媒体目录扫描", func(time.Time) error { return mediaWorker.Close() })
 	mediaLimiter := auth.NewRateLimiter(cache, cfg.Media.Upload.Window)
 
 	signer := auth.NewSigner(cfg.Auth)

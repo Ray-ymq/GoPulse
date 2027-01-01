@@ -37,27 +37,30 @@ func (t Type) ContentType() string {
 type Status uint8
 
 const (
-	// StatusDraft 表示待关联图片。
+	// StatusDraft 表示文件已就绪、待关联的图片。
 	StatusDraft Status = 0
 	// StatusAttached 表示已关联正常帖子。
 	StatusAttached Status = 1
 	// StatusPendingDelete 表示待物理清理。
 	StatusPendingDelete Status = 2
+	// StatusUploading 表示上传中，尚未确认文件就绪。
+	StatusUploading Status = 3
 )
 
 // Image 是 post_images 表的领域对象。
 type Image struct {
-	ID        int64
-	UserID    int64
-	PostID    int64
-	Position  int
-	Type      Type
-	Width     int
-	Height    int
-	ByteSize  int64
-	Status    Status
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID              int64
+	UserID          int64
+	PostID          int64
+	Position        int
+	Type            Type
+	Width           int
+	Height          int
+	ByteSize        int64
+	Status          Status
+	UploadExpiresAt *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // ServingImage 是公开读取所需的图片元数据。
@@ -66,6 +69,14 @@ type ServingImage struct {
 	Type      Type
 	ByteSize  int64
 	CreatedAt time.Time
+}
+
+// StoredFile 是目录扫描识别出的媒体文件。
+type StoredFile struct {
+	ID   int64
+	Type Type
+	Temp bool
+	Name string
 }
 
 // 业务错误。
@@ -78,6 +89,14 @@ var (
 	ErrUnavailable = errors.New("媒体服务不可用")
 	// ErrTooLarge 表示上传文件超过大小限制。
 	ErrTooLarge = errors.New("图片过大")
+	// ErrAccountChanged 表示事务内复核时账号不存在、已注销或版本变化。
+	ErrAccountChanged = errors.New("账号状态已变化")
+	// ErrAccountDisabled 表示事务内复核时账号已被禁用。
+	ErrAccountDisabled = errors.New("账号已禁用")
+	// ErrUploadExpired 表示上传请求已超过本次上传的截止时间。
+	ErrUploadExpired = errors.New("上传处理超时")
+	// ErrCommitUncertain 表示事务提交报错，结果可能未知。
+	ErrCommitUncertain = errors.New("提交结果未知")
 )
 
 // ValidationError 表示图片内容或上传请求不符合规则，由 handler 映射为 400。

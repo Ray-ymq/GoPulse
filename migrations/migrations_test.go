@@ -11,8 +11,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取迁移文件失败: %v", err)
 	}
-	if len(entries) != 12 {
-		t.Fatalf("迁移文件数量 = %d, want 12 (six up + six down): %v", len(entries), entries)
+	if len(entries) != 14 {
+		t.Fatalf("迁移文件数量 = %d, want 14 (seven up + seven down): %v", len(entries), entries)
 	}
 
 	up, err := FS.ReadFile("000001_init.up.sql")
@@ -52,8 +52,18 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if got := strings.Count(string(up3), "CREATE TABLE"); got != 1 {
 		t.Errorf("000003 up 迁移包含 %d 个 CREATE TABLE, want 1", got)
 	}
-	if !strings.Contains(string(up3), "edited_at") || !strings.Contains(string(up3), "post_images") {
-		t.Error("000003 up 迁移缺少 edited_at 或 post_images")
+	for _, want := range []string{
+		"edited_at", "post_images",
+		"status      TINYINT UNSIGNED NOT NULL DEFAULT 0",
+		"idx_owner_status", "idx_status_updated",
+		"uk_post_position", "COMMENT '0 待关联 1 已关联 2 待清理'",
+	} {
+		if !strings.Contains(string(up3), want) {
+			t.Errorf("000003 up 迁移缺少 %s", want)
+		}
+	}
+	if strings.Contains(string(up3), "upload_expires_at") {
+		t.Error("000003 应保留原结构，上传截止时间由 000007 增加")
 	}
 	down3, err := FS.ReadFile("000003_post_extensions.down.sql")
 	if err != nil {
@@ -138,5 +148,36 @@ func TestMigrationsEmbedded(t *testing.T) {
 	}
 	if !strings.Contains(string(down6), "DROP TABLE IF EXISTS search_term_buckets") {
 		t.Error("000006 down 迁移缺少 DROP TABLE IF EXISTS search_term_buckets")
+	}
+
+	up7, err := FS.ReadFile("000007_media_upload_lifecycle.up.sql")
+	if err != nil {
+		t.Fatalf("读取 000007 up 迁移失败: %v", err)
+	}
+	for _, want := range []string{
+		"ALTER TABLE post_images",
+		"MODIFY COLUMN status TINYINT UNSIGNED NOT NULL DEFAULT 3",
+		"COMMENT '0 待关联 1 已关联 2 待清理 3 上传中'",
+		"ADD COLUMN upload_expires_at DATETIME(3) NULL",
+		"ADD KEY idx_status_upload_deadline (status, upload_expires_at)",
+	} {
+		if !strings.Contains(string(up7), want) {
+			t.Errorf("000007 up 迁移缺少 %s", want)
+		}
+	}
+	down7, err := FS.ReadFile("000007_media_upload_lifecycle.down.sql")
+	if err != nil {
+		t.Fatalf("读取 000007 down 迁移失败: %v", err)
+	}
+	for _, want := range []string{
+		"UPDATE post_images SET status = 2 WHERE status = 3",
+		"DROP KEY idx_status_upload_deadline",
+		"DROP COLUMN upload_expires_at",
+		"MODIFY COLUMN status TINYINT UNSIGNED NOT NULL DEFAULT 0",
+		"COMMENT '0 待关联 1 已关联 2 待清理'",
+	} {
+		if !strings.Contains(string(down7), want) {
+			t.Errorf("000007 down 迁移缺少 %s", want)
+		}
 	}
 }

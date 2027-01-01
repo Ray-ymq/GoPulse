@@ -297,6 +297,17 @@ func TestRepositoryImageLifecycleOnCreateEditDelete(t *testing.T) {
 		len(updated.Images) != 2 || updated.Images[0].ID != imageIDs[1] {
 		t.Fatalf("编辑结果 = %+v", updated)
 	}
+	editedAt := *updated.EditedAt
+	updatedAt := updated.UpdatedAt
+	unchanged, err := repo.Update(ctx, authorID, 0, p.ID, UpdatePatch{
+		Content: &content, ImageIDs: []int64{imageIDs[1], imageIDs[0]}, ImageIDsSet: true,
+	})
+	if err != nil {
+		t.Fatalf("无变化编辑失败: %v", err)
+	}
+	if unchanged.EditedAt == nil || !unchanged.EditedAt.Equal(editedAt) || !unchanged.UpdatedAt.Equal(updatedAt) {
+		t.Fatalf("内容未变化不应刷新编辑时间: edited_at=%v updated_at=%v", unchanged.EditedAt, unchanged.UpdatedAt)
+	}
 
 	updated, err = repo.Update(ctx, authorID, 0, p.ID, UpdatePatch{
 		ImageIDs: []int64{imageIDs[1]}, ImageIDsSet: true,
@@ -332,6 +343,69 @@ func TestRepositoryImageLifecycleOnCreateEditDelete(t *testing.T) {
 	}
 	if err := repo.Delete(ctx, authorID, 0, p.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("重复删除应为 ErrNotFound，实际为 %v", err)
+	}
+}
+
+func TestRepositoryConcurrentCreateWithSameImageOnlyOneSucceeds(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewRepository(db)
+	mediaRepo := media.NewRepository(db)
+	authorID := newTestAuthor(t, db, 0)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	imageID := testNode(t).Generate().Int64()
+	img := &media.Image{
+		ID: imageID, UserID: authorID, Type: media.TypeJPEG,
+		Width: 10, Height: 10, ByteSize: 100,
+		Status: media.StatusDraft, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := mediaRepo.InsertDraft(ctx, img); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM post_images WHERE id = ?", imageID) })
+
+	posts := []*Post{}
+	events := []outbox.Event{}
+	for i := 0; i < 2; i++ {
+		p, ev := newTestPost(t, db, authorID)
+		p.Content = ""
+		posts = append(posts, p)
+		events = append(events, ev)
+	}
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- repo.Create(ctx, authorID, 0, posts[i], []int64{imageID}, events[i])
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	success := 0
+	var failed error
+	for err := range errs {
+		if err == nil {
+			success++
+		} else {
+			failed = err
+		}
+	}
+	if success != 1 || !errors.Is(failed, media.ErrImageUnavailable) {
+		t.Fatalf("并发发帖成功数 = %d, 失败错误 = %v，期望一个成功一个图片不可用", success, failed)
+	}
+	var postCount, eventCount int
+	for i := 0; i < 2; i++ {
+		if err := db.QueryRow("SELECT COUNT(*) FROM posts WHERE id = ?", posts[i].ID).Scan(&postCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow("SELECT COUNT(*) FROM outbox_events WHERE id = ?", events[i].ID).Scan(&eventCount); err != nil {
+			t.Fatal(err)
+		}
+		if postCount != eventCount || postCount > 1 {
+			t.Fatalf("帖子 %d 与事件 %d 应同时存在或同时回滚: post=%d event=%d", posts[i].ID, events[i].ID, postCount, eventCount)
+		}
 	}
 }
 

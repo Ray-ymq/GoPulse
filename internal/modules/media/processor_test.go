@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"testing"
+	"time"
 
 	"gopulse/internal/config"
 )
@@ -164,5 +166,32 @@ func TestProcessRejectsUnsupportedAndOversizedImages(t *testing.T) {
 				t.Fatal("应拒绝不合法图片")
 			}
 		})
+	}
+}
+
+func TestProcessHonorsContextWhileWaitingForSemaphore(t *testing.T) {
+	cfg := testMediaConfig()
+	processor := NewProcessor(cfg)
+	// 占满唯一信号量，模拟并发大图处理中。
+	processor.sema <- struct{}{}
+	defer func() { <-processor.sema }()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := processor.Process(ctx, encodeTestPNG(t, 2, 2, false))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("等待信号量应被上下文取消，实际错误 = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("等待信号量取消耗时 %s，过长", elapsed)
+	}
+}
+
+func TestProcessRejectsCanceledContextBeforePersistence(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := NewProcessor(testMediaConfig()).Process(ctx, encodeTestPNG(t, 2, 2, false))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消上下文应返回取消错误，实际为 %v", err)
 	}
 }

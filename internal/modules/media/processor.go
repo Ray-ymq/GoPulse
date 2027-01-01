@@ -31,11 +31,17 @@ func NewProcessor(cfg config.MediaConfig) *Processor {
 // Process 校验格式、尺寸与像素上限，应用方向、缩放并重新编码。
 // 返回值只包含重新编码后的图片，不包含任何原始元数据。
 func (p *Processor) Process(ctx context.Context, raw []byte) (Processed, error) {
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
+	}
 	select {
 	case p.sema <- struct{}{}:
 		defer func() { <-p.sema }()
 	case <-ctx.Done():
 		return Processed{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
 	}
 
 	cfgImage, format, err := image.DecodeConfig(bytes.NewReader(raw))
@@ -60,10 +66,19 @@ func (p *Processor) Process(ctx context.Context, raw []byte) (Processed, error) 
 	if int64(cfgImage.Width) > p.cfg.MaxSourcePixels/int64(cfgImage.Height) {
 		return Processed{}, invalid("图片像素不能超过 %d", p.cfg.MaxSourcePixels)
 	}
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
+	}
 
 	img, err := imaging.Decode(bytes.NewReader(raw), imaging.AutoOrientation(true))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Processed{}, ctxErr
+		}
 		return Processed{}, invalid("图片解码失败")
+	}
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
 	}
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
@@ -82,6 +97,9 @@ func (p *Processor) Process(ctx context.Context, raw []byte) (Processed, error) 
 		bounds = img.Bounds()
 	}
 	width, height = bounds.Dx(), bounds.Dy()
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
+	}
 
 	var out bytes.Buffer
 	if mediaType == TypeJPEG {
@@ -90,7 +108,14 @@ func (p *Processor) Process(ctx context.Context, raw []byte) (Processed, error) 
 		err = imaging.Encode(&out, img, imaging.PNG)
 	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Processed{}, ctxErr
+		}
 		return Processed{}, errors.New("图片编码失败")
+	}
+	// 编码本身不支持取消：返回后再检查一次上下文，超时则丢弃结果，不进入持久化。
+	if err := ctx.Err(); err != nil {
+		return Processed{}, err
 	}
 	return Processed{
 		Data:     out.Bytes(),

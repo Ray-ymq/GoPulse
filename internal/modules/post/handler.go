@@ -162,6 +162,8 @@ func (h *Handler) fail(c *gin.Context, err error) {
 		response.Fail(c, response.ErrForbidden.WithMessage("只有作者可以操作该帖子"))
 	case errors.Is(err, ErrAccountChanged):
 		response.Fail(c, response.ErrUnauthorized)
+	case errors.Is(err, ErrAccountDisabled):
+		response.Fail(c, response.ErrForbidden.WithMessage("账号已被禁用"))
 	case errors.Is(err, ErrCommitUncertain):
 		// 提交报错时结果可能未知，明确提示客户端重试前先确认。
 		response.Fail(c, response.ErrUnavailable.WithMessage("提交结果未知，请确认后再重试").WithCause(err))
