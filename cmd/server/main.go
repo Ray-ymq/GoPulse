@@ -25,10 +25,12 @@ import (
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
 	"gopulse/internal/modules/account"
+	"gopulse/internal/modules/discover"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/hot"
 	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/notification"
+	"gopulse/internal/modules/search"
 	"gopulse/internal/outbox"
 	"gopulse/internal/relay"
 	"gopulse/internal/router"
@@ -220,6 +222,50 @@ func run() error {
 		Logger:   log,
 	})
 
+	searchRepo := search.NewRepository(db)
+	searchCache := search.NewCache(cache, cfg.Search.Hot.RankTTL, cfg.Search.Hot.Materialize.LockTTL)
+	searchCache.SetLogger(log)
+	searchBuilder := search.NewBuilder(search.BuilderOptions{
+		Store:  searchRepo,
+		Cache:  searchCache,
+		Window: cfg.Search.Hot.Window,
+		Logger: log,
+	})
+	searchWorker := search.NewWorker(search.WorkerOptions{
+		Builder:        searchBuilder,
+		Cache:          searchCache,
+		Cleaner:        searchRepo,
+		Interval:       cfg.Search.Hot.Materialize.Interval,
+		Timeout:        cfg.Search.Hot.Materialize.Timeout,
+		Retention:      cfg.Search.Hot.Retention,
+		CleanupTimeout: cfg.Search.Hot.Materialize.Timeout,
+		Logger:         log,
+	})
+
+	discoverRepo := discover.NewRepository(db, discover.ScoreConfig{
+		LikeWeight:     cfg.Hot.Score.LikeWeight,
+		CommentWeight:  cfg.Hot.Score.CommentWeight,
+		CollectWeight:  cfg.Hot.Score.CollectWeight,
+		SmoothingHours: cfg.Hot.Score.SmoothingHours,
+		Exponent:       cfg.Hot.Score.Exponent,
+	})
+	discoverCache := discover.NewCache(cache, cfg.Discover.RankTTL, cfg.Discover.Materialize.LockTTL)
+	discoverCache.SetLogger(log)
+	discoverBuilder := discover.NewBuilder(discover.BuilderOptions{
+		Store:        discoverRepo,
+		Cache:        discoverCache,
+		Window:       cfg.Discover.Window,
+		MaxPerAuthor: cfg.Discover.MaxPerAuthor,
+		Logger:       log,
+	})
+	discoverWorker := discover.NewWorker(discover.WorkerOptions{
+		Builder:  discoverBuilder,
+		Cache:    discoverCache,
+		Interval: cfg.Discover.Materialize.Interval,
+		Timeout:  cfg.Discover.Materialize.Timeout,
+		Logger:   log,
+	})
+
 	engine, err := router.New(router.Deps{
 		Config:       cfg,
 		Logger:       log,
@@ -259,6 +305,8 @@ func run() error {
 		namedWorker{name: "notification-consumer", run: consumer.Run},
 		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
 		namedWorker{name: "hot-materializer", run: hotWorker.Run},
+		namedWorker{name: "hot-search-materializer", run: searchWorker.Run},
+		namedWorker{name: "discover-materializer", run: discoverWorker.Run},
 		namedWorker{name: "account-deletion", run: deletionWorker.Run},
 		namedWorker{name: "media-cleanup", run: mediaWorker.Run},
 	}

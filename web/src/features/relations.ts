@@ -14,6 +14,8 @@ const sessionQueries = new Set([
   'interaction',
   'notifications',
   'unread-count',
+  'search',
+  'discover',
 ])
 
 export async function invalidateRelationQueries(epoch: number) {

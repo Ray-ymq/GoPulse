@@ -1,7 +1,9 @@
 import UserPage from '../pages/UserPage'
 import RelationsPage from '../pages/RelationsPage'
 import HotPage from '../pages/HotPage'
+import DiscoverPage from '../pages/DiscoverPage'
 import { RelationActions } from '../components/RelationActions'
+import { FollowButton } from '../components/FollowButton'
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -61,6 +63,9 @@ function seedFilteredCaches() {
     ...['feed', 'likes', 'collects', 'notifications', 'unread-count', 'follow', 'user-relation'].map(
       (kind) => sessionKey(epoch, kind),
     ),
+    sessionKey(epoch, 'discover'),
+    sessionKey(epoch, 'search', 'posts', 'go'),
+    sessionKey(epoch, 'search', 'users', 'go'),
   ]
   for (const key of keys) queryClient.setQueryData(key, { items: [] })
   return keys
@@ -362,6 +367,272 @@ it('切换账号后，关系摘要不会沿用旧账号的屏蔽状态', async (
   ).toBe('error'))
   expect(screen.queryByRole('button', { name: '已屏蔽' })).not.toBeInTheDocument()
 })
+
+it('关系写入取消旧请求、失效当前 epoch 的发现与搜索缓存，且不影响其他 epoch', async () => {
+  let following = false
+  server.use(
+    mockHttp.get(`http://localhost/api/v1/users/${bob.id}/follow`, () =>
+      HttpResponse.json({
+        data: { following, followed_by: false, mutual: false },
+      }),
+    ),
+    mockHttp.put(`http://localhost/api/v1/users/${bob.id}/follow`, () => {
+      following = true
+      return HttpResponse.json({
+        data: { following: true, followed_by: false, mutual: false },
+      })
+    }),
+  )
+  renderPage(<FollowButton userId={bob.id} />, '/follow')
+  expect(
+    await screen.findByRole('button', { name: '关注' }),
+  ).toBeInTheDocument()
+  const epoch = session.get().epoch
+  const currentKeys = [
+    sessionKey(epoch, 'discover'),
+    sessionKey(epoch, 'search', 'posts', 'go'),
+    sessionKey(epoch, 'search', 'users', 'go'),
+  ]
+  const otherKeys = [
+    sessionKey(epoch + 1, 'discover'),
+    sessionKey(epoch + 1, 'search', 'posts', 'go'),
+    sessionKey(epoch + 1, 'search', 'users', 'go'),
+  ]
+  for (const key of [...currentKeys, ...otherKeys])
+    queryClient.setQueryData(key, { items: [] })
+
+  let aborted = false
+  const cancelKey = sessionKey(epoch, 'search', 'posts', 'cancelme')
+  void queryClient
+    .fetchQuery({
+      queryKey: cancelKey,
+      queryFn: ({ signal }) =>
+        new Promise<never>((_, reject) => {
+          signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        }),
+      staleTime: 0,
+    })
+    .catch(() => {})
+  await waitFor(() =>
+    expect(queryClient.getQueryState(cancelKey)?.fetchStatus).toBe('fetching'),
+  )
+
+  await userEvent.click(screen.getByRole('button', { name: '关注' }))
+  await screen.findByRole('button', { name: '已关注' })
+  await waitFor(() => expect(aborted).toBe(true))
+  for (const key of currentKeys)
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
+  for (const key of otherKeys)
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false)
+})
+
+it('关注作者后发现列表排除其帖子，取关后恢复', async () => {
+  let following = false
+  let discoverCalls = 0
+  const bobPost = {
+    id: 'p-bob',
+    content: 'Bob 的发现候选帖子',
+    author: bob,
+    like_count: 1,
+    comment_count: 0,
+    collect_count: 0,
+    created_at: now,
+    updated_at: now,
+  }
+  server.use(
+    mockHttp.get('http://localhost/api/v1/search/hot', () =>
+      HttpResponse.json({ data: { items: [] } }),
+    ),
+    mockHttp.get('http://localhost/api/v1/discover', () => {
+      discoverCalls++
+      return HttpResponse.json({
+        data: {
+          items: following ? [] : [bobPost],
+          next_cursor: null,
+        },
+      })
+    }),
+    mockHttp.get('http://localhost/api/v1/posts/:id/interaction', () =>
+      HttpResponse.json({ data: { liked: false, collected: false } }),
+    ),
+    mockHttp.get(`http://localhost/api/v1/users/${bob.id}/follow`, () =>
+      HttpResponse.json({
+        data: { following, followed_by: false, mutual: false },
+      }),
+    ),
+    mockHttp.put(`http://localhost/api/v1/users/${bob.id}/follow`, () => {
+      following = true
+      return HttpResponse.json({
+        data: { following: true, followed_by: false, mutual: false },
+      })
+    }),
+    mockHttp.delete(`http://localhost/api/v1/users/${bob.id}/follow`, () => {
+      following = false
+      return HttpResponse.json({
+        data: { following: false, followed_by: false, mutual: false },
+      })
+    }),
+  )
+  renderPage(
+    <>
+      <DiscoverPage />
+      <FollowButton userId={bob.id} />
+    </>,
+    '/discover',
+  )
+  expect(await screen.findByText('Bob 的发现候选帖子')).toBeInTheDocument()
+  const epoch = session.get().epoch
+  const userSearchKey = sessionKey(epoch, 'search', 'users', 'go')
+  const otherEpochKey = sessionKey(epoch + 1, 'discover')
+  queryClient.setQueryData(userSearchKey, { items: [] })
+  queryClient.setQueryData(otherEpochKey, { items: [] })
+  const beforeCalls = discoverCalls
+
+  await userEvent.click(screen.getByRole('button', { name: '关注' }))
+  expect(
+    await screen.findByText('暂时没有推荐内容，去热榜或搜索看看'),
+  ).toBeInTheDocument()
+  expect(discoverCalls).toBeGreaterThan(beforeCalls)
+  expect(queryClient.getQueryState(userSearchKey)?.isInvalidated).toBe(true)
+  expect(queryClient.getQueryState(otherEpochKey)?.isInvalidated).toBe(false)
+
+  await userEvent.click(screen.getByRole('button', { name: '已关注' }))
+  expect(await screen.findByText('Bob 的发现候选帖子')).toBeInTheDocument()
+})
+
+it.each(['mute', 'block'] as const)(
+  '搜索作者后进入主页执行 %s，返回搜索时按新关系过滤帖子与用户',
+  async (kind) => {
+    let hidden = false
+    let muted = false
+    let blocked = false
+    const bobPost = {
+      id: 'p-bob',
+      content: 'Bob 的搜索帖子',
+      author: bob,
+      like_count: 0,
+      comment_count: 0,
+      collect_count: 0,
+      created_at: now,
+      updated_at: now,
+    }
+    server.use(
+      mockHttp.get('http://localhost/api/v1/search/hot', () =>
+        HttpResponse.json({ data: { items: [] } }),
+      ),
+      mockHttp.get('http://localhost/api/v1/discover', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null } }),
+      ),
+      mockHttp.get('http://localhost/api/v1/search/posts', () =>
+        HttpResponse.json({
+          data: {
+            items: hidden ? [] : [bobPost],
+            next_cursor: null,
+          },
+        }),
+      ),
+      mockHttp.get('http://localhost/api/v1/search/users', () =>
+        HttpResponse.json({
+          data: {
+            items: blocked ? [] : [bob],
+            next_cursor: null,
+          },
+        }),
+      ),
+      mockHttp.get('http://localhost/api/v1/posts/:id/interaction', () =>
+        HttpResponse.json({ data: { liked: false, collected: false } }),
+      ),
+      mockHttp.get(`http://localhost/api/v1/users/${bob.id}`, () =>
+        HttpResponse.json({ data: bobProfile }),
+      ),
+      mockHttp.get(`http://localhost/api/v1/users/${bob.id}/posts`, () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null } }),
+      ),
+      mockHttp.get(`http://localhost/api/v1/users/${bob.id}/follow`, () =>
+        HttpResponse.json({
+          data: { following: false, followed_by: false, mutual: false },
+        }),
+      ),
+      mockHttp.get(`http://localhost/api/v1/users/${bob.id}/relation`, () =>
+        HttpResponse.json({
+          data: {
+            user: bob,
+            following: false,
+            followed_by: false,
+            mutual: false,
+            muted: kind === 'mute' && muted,
+            friend_status: 'none',
+            friend_request_id: null,
+            group: null,
+          },
+        }),
+      ),
+      mockHttp.put(`http://localhost/api/v1/users/${bob.id}/mute`, () => {
+        muted = true
+        hidden = true
+        return HttpResponse.json({ data: {} })
+      }),
+      mockHttp.put(`http://localhost/api/v1/users/${bob.id}/block`, () => {
+        blocked = true
+        hidden = true
+        return HttpResponse.json({ data: {} })
+      }),
+    )
+    renderPage(
+      <Routes>
+        <Route path="/discover" element={<DiscoverPage />} />
+        <Route
+          path="/users/:userId"
+          element={
+            <>
+              <UserPage />
+              <Link to="/discover?q=go">返回搜索</Link>
+            </>
+          }
+        />
+        <Route
+          path="/relations"
+          element={<Link to="/discover?q=go">返回搜索</Link>}
+        />
+      </Routes>,
+      '/discover?q=go',
+    )
+    expect(await screen.findByText('Bob 的搜索帖子')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '用户' }))
+    expect(await screen.findByText('Bob')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: /Bob/ }))
+    expect(
+      await screen.findByRole('heading', { name: 'Bob' }),
+    ).toBeInTheDocument()
+    if (kind === 'block') {
+      await userEvent.click(screen.getByRole('button', { name: '拉黑' }))
+      await userEvent.click(screen.getByRole('button', { name: '确认拉黑' }))
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('heading', { name: 'Bob' }),
+        ).not.toBeInTheDocument(),
+      )
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: '屏蔽' }))
+      await screen.findByRole('button', { name: '已屏蔽' })
+    }
+    await userEvent.click(screen.getByRole('link', { name: '返回搜索' }))
+    expect(
+      await screen.findByText('没有找到相关帖子'),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '用户' }))
+    if (kind === 'block') {
+      expect(
+        await screen.findByText('没有找到相关用户'),
+      ).toBeInTheDocument()
+    } else {
+      expect(await screen.findByText('Bob')).toBeInTheDocument()
+    }
+  },
+)
 
 it.each(['mute', 'block'])(
   '在作者页执行 %s 后，返回热榜会重新过滤作者的帖子',

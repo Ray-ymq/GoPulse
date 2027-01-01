@@ -14,6 +14,7 @@ import { Skeleton } from './components/ui/UI'
 import { RouteError } from './app/ErrorBoundary'
 const AuthPage = lazy(() => import('./pages/AuthPage'))
 const FeedPage = lazy(() => import('./pages/FeedPage'))
+const DiscoverPage = lazy(() => import('./pages/DiscoverPage'))
 const HotPage = lazy(() => import('./pages/HotPage'))
 const PostPage = lazy(() => import('./pages/PostPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
@@ -52,6 +53,7 @@ function Root() {
       '/qr-login': '确认扫码登录',
       '/settings/security': '账号安全',
       '/feed': '关注',
+      '/discover': '发现',
       '/hot': '热榜',
       '/notifications': '通知',
       '/relations': '好友与关系',
@@ -121,6 +123,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Index /> },
           { path: 'hot', element: <HotPage /> },
+          { path: 'discover', element: <DiscoverPage /> },
           { path: 'posts/:postId', element: <PostPage /> },
           { path: 'users/:userId', element: <UserPage /> },
           {

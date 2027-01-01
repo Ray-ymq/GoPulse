@@ -16,6 +16,9 @@ GoPulse 是一个使用 Go 和 React 构建的社交社区应用。用户可以�
 | 评论区关系 | 评论与回复按当前浏览者展示互关徽章、仅自己可见的好友分组标签，以及待处理好友申请提示 |
 | 关注流（Feed） | 按发布时间浏览当前关注用户的帖子 |
 | 热榜 | 根据点赞、评论、收藏和帖龄计算最近 24 小时的热门帖子 |
+| 搜索 | 按关键词字面子串搜索帖子正文与用户（用户名/昵称），游标分页，登录后按拉黑/屏蔽过滤 |
+| 发现 | `/discover` 推荐 Feed：最近 72 小时按互动热度与新鲜度生成 Top500 候选（每作者最多 2 条），登录后排除本人、已关注作者、已互动内容与拉黑/屏蔽作者 |
+| 热搜词 | 记录成功搜索的第一页关键词小时桶计数（按主体+关键词去重），后台物化最近 24 小时 Top100 快照并提供公开热搜词接口 |
 | 通知 | 接收帖子点赞、帖子评论、关注、回复评论和评论点赞通知，查看未读数，标记单条或全部已读；回复与评论点赞通知支持定位楼层与回复 |
 
 Web 前端提供注册登录、验证码登录、扫码登录、第三方登录、找回密码、账号安全设置、发帖配图、帖子编辑与删除、热榜、关注流、帖子详情与互动、通知、用户主页、资料编辑以及“我赞过”“我收藏”页面。游客可以浏览热榜、帖子详情、评论、图片和用户主页；发帖、互动、关注与资料编辑需要登录。新账号可以在热榜、帖子作者或通知中进入用户主页并关注，随后关注流会展示所关注用户的帖子。
@@ -82,10 +85,11 @@ make web-dev
 | 点赞与收藏 | `PUT /posts/{postId}/like`、`DELETE /posts/{postId}/like`、`PUT /posts/{postId}/collect`、`DELETE /posts/{postId}/collect` |
 | 评论 | `POST /posts/{postId}/comments`（可选 `parent_id` 发表回复）、`GET /posts/{postId}/comments`、`GET /posts/{postId}/comments/{commentId}/replies`、`PUT/DELETE /comments/{commentId}/like` |
 | 互动查询 | `GET /posts/{postId}/interaction`、`GET /users/me/likes`、`GET /users/me/collects` |
-| 内容流 | `GET /feed`、`GET /hot` |
+| 内容流 | `GET /feed`、`GET /hot`、`GET /discover` |
+| 搜索与热搜 | `GET /search/posts`、`GET /search/users`、`GET /search/hot` |
 | 通知 | `GET /notifications`、`GET /notifications/unread-count`、`POST /notifications/{notificationId}/read`、`POST /notifications/read-all` |
 
-注册、登录、验证码登录申请/校验、找回密码、OAuth 发起/回调/兑换、扫码创建/轮询、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、回复列表、热榜允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。
+注册、登录、验证码登录申请/校验、找回密码、OAuth 发起/回调/兑换、扫码创建/轮询、公开用户主页与用户帖子列表、帖子详情与列表、评论列表、回复列表、热榜、搜索、热搜词与推荐 Feed 允许匿名访问。其他业务接口需要 `Authorization: Bearer <access_token>`。除登出只校验 JWT 外，受保护接口还会校验 Redis 登录态和账号状态。搜索与推荐 Feed 使用可选鉴权：携带有效 Token 时按当前浏览者过滤，凭据无效时静默按匿名处理，不返回 `401`。
 
 ### 注册、登录与发帖
 
@@ -179,10 +183,14 @@ curl -fsS "$API/feed" -H "Authorization: Bearer $TOKEN"
 - 默认登录态有效期为 24 小时，不自动续期。退出会撤销当前 Token；Redis 登录态丢失后，即使 JWT 尚未过期，也需要重新登录。
 - 注册和登录受限流保护。默认每个 1 分钟窗口内，同一 IP 最多通过 5 次注册、30 次登录，同一用户名最多通过 10 次登录；超限返回 `429` 和 `Retry-After`。
 - 默认发帖/编辑请求体上限为 32 KiB；注册、登录、编辑资料和评论为 16 KiB，单张图片上传为 5 MiB 加 multipart 开销；超限返回 `413`。相关接口先检查请求体大小，再执行鉴权。
+- 搜索 `q` 必填：去除首尾空白、内部连续空白折叠为单个空格后，按 Unicode 码点计数必须为 1～50，拒绝 NUL 与控制字符；`\`、`%`、`_` 按字面字符匹配，不做相关度排序，结果按 ID 倒序。`limit` 默认 20、最大 50；`cursor` 为上一页最后一条的帖子/用户 ID。搜索是实时 MySQL 查询，不是跨页快照；帖子搜索过滤已删除帖子与已注销作者，用户搜索只返回正常账号，登录后应用双向拉黑（帖子还应用屏蔽）过滤。搜索接口按 IP 独立限流（默认每 IP 每分钟 60 次，超限 `429` 与 `Retry-After`），单次查询默认 5 秒超时，依赖错误返回 `503`。
+- 发现页搜索框按规范化后的 Unicode 码点校验 50 字符上限，不截断 emoji 或补充平面汉字；超长输入会保留并提示修改。清除搜索、提交新搜索、切换标签或导航离开当前地址后，旧搜索操作不能覆盖后续 URL。前端热搜词缓存新鲜时间为 1 分钟，展示期间每分钟刷新；缓存过期后，清除搜索、返回发现页或恢复窗口焦点时会重新获取，包括此前为空的榜单。
+- 热搜词记录成功搜索的第一页关键词（规范化小写），同一用户或来源 IP 对同一关键词在 10 分钟窗口内只计一次；按 UTC 小时桶写入 `search_term_buckets`。`GET /search/hot` 返回最近 24 小时聚合的 Top100 快照前 `limit` 条（默认 10、最大 20），按搜索次数倒序、同次数按关键词字典序升序；全局聚合，不按浏览者过滤。热词只做 IP 限流与去重，没有账号风控或人工审核。
+- 推荐 Feed `GET /discover` 的候选来自最近 72 小时内正常帖子的 Top500 快照，复用热榜互动权重与新鲜度公式并缩放为整数分，每作者最多保留 2 条；默认每 5 分钟物化，快照与就绪标记 TTL 30 分钟。登录用户读取时排除本人、已关注作者、已点赞/已收藏帖子、双向拉黑作者与已屏蔽作者，个性化只影响过滤不改变候选顺序；被过滤后不足一页时返回实际可见条数且 `next_cursor` 为 `null`，不回填 Top500 之外的帖子。游标格式为 `<score>:<post_id>`，只基于本页最后一条可见帖子生成；`limit` 默认 20、最大 50。读取受 `discover.read.timeout`（默认 10 秒）限制；Redis 不可用返回 `503`，仅在就绪标记缺失且抢锁失败/构建失败时降级直接查询 MySQL。翻页不是跨页快照，快照刷新或关系/互动变化可能使后续页重叠或遗漏。
 
 ## 技术与架构
 
-后端采用单体服务，HTTP API、Outbox Relay、通知消费者、Feed 消费者、热榜定时任务和媒体清理 worker 在同一进程运行。
+后端采用单体服务，HTTP API、Outbox Relay、通知消费者、Feed 消费者、热榜定时任务、热搜词定时物化、推荐 Feed 定时物化与媒体清理 worker 在同一进程运行。
 
 | 部分 | 技术 |
 |---|---|
@@ -207,7 +215,9 @@ MySQL 保存账号、帖子、图片元数据与关联、关注、拉黑/屏蔽�
 热度 = (点赞数 + 3 × 评论数 + 2 × 收藏数) / (帖龄小时 + 2)^1.2
 ```
 
-服务运行期间 RabbitMQ 中断时，业务事件留在 Outbox，连接恢复后自动补投，无需重启服务。Redis 故障时，热榜返回 `503`，不会直接查询 MySQL。队列绑定缺失会使待发送事件阻塞 Relay 队头，需要恢复相应绑定。
+搜索与发现扩展新增 `internal/modules/search` 与 `internal/modules/discover`，只新增 `search_term_buckets` 小时桶表；推荐候选与热搜词快照只保存在 Redis 并可重建，不新增 RabbitMQ 拓扑或 outbox 事件。新增后台任务 `hot-search-materializer` 与 `discover-materializer`，与现有 worker 共享进程生命周期和退出预算。新增 Redis Key 包括 `ratelimit:search:ip:{ip}`、`search:term:dedupe:{scope}:{keywordHash}`、`hot:search:rank*` 与 `discover:post:rank*`，设计见 [Redis Key 设计](docs/GoPulse%20Redis%20Key%20设计.md)。
+
+服务运行期间 RabbitMQ 中断时，业务事件留在 Outbox，连接恢复后自动补投，无需重启服务。Redis 故障时，热榜、热搜词与推荐 Feed 返回 `503`，不会直接查询 MySQL；仅就绪标记缺失且抢锁失败/构建失败时才降级直接查询 MySQL。
 
 数据库结构、事务边界和缓存规则见 [数据库设计](docs/GoPulse%20数据库设计.md) 与 [Redis Key 设计](docs/GoPulse%20Redis%20Key%20设计.md)。
 
@@ -238,6 +248,13 @@ cp configs/config.example.yaml configs/config.yaml
 | `GOPULSE_MEDIA_ROOT` | 本地图片目录，开发默认 `data/media`，生产 compose 使用 `/var/lib/gopulse/media` |
 | `GOPULSE_MEDIA_MAX_FILE_BYTES` | 单张图片上限，默认 `5242880`（5 MiB） |
 | `GOPULSE_RELATION_PAGE_DEFAULT_LIMIT` / `GOPULSE_RELATION_PAGE_MAX_LIMIT` | 关系列表默认/最大每页条数，默认 `20` / `50`，最大不超过 100 |
+| `GOPULSE_SEARCH_READ_TIMEOUT` | 搜索查询单次总期限，默认 `5s` |
+| `GOPULSE_SEARCH_RATE_LIMIT_WINDOW` / `GOPULSE_SEARCH_RATE_LIMIT_IP_LIMIT` | 搜索 IP 限流窗口与配额，默认 `1m` / `60` |
+| `GOPULSE_SEARCH_TERM_DEDUPE_TTL` | 同一主体+关键词计数去重窗口，默认 `10m` |
+| `GOPULSE_SEARCH_HOT_WINDOW` / `GOPULSE_SEARCH_HOT_RETENTION` | 热搜词统计窗口与小时桶保留时间，默认 `24h` / `168h` |
+| `GOPULSE_SEARCH_HOT_MATERIALIZE_INTERVAL` / `GOPULSE_SEARCH_HOT_RANK_TTL` | 热搜词物化周期与快照 TTL，默认 `5m` / `30m` |
+| `GOPULSE_DISCOVER_WINDOW` / `GOPULSE_DISCOVER_MAX_PER_AUTHOR` | 推荐候选窗口与每作者上限，默认 `72h` / `2`（1～10） |
+| `GOPULSE_DISCOVER_MATERIALIZE_INTERVAL` / `GOPULSE_DISCOVER_RANK_TTL` | 推荐快照物化周期与 TTL，默认 `5m` / `30m` |
 
 全部配置及约束见 [配置示例](configs/config.example.yaml)。使用其他配置文件时，可执行 `make run CONFIG=/path/to/config.yaml`；迁移命令同样接受 `CONFIG`。
 
@@ -250,6 +267,7 @@ cp configs/config.example.yaml configs/config.yaml
 - 升级到账号扩展迁移后，旧 JWT 缺少 `ver` Claim 会失效，用户需要重新登录。启用邮箱验证码/找回密码时需配置 `GOPULSE_AUTH_EMAIL_ENABLED=true`、`GOPULSE_AUTH_EMAIL_SECRET` 和 SMTP；启用 OAuth 时同时配置对应提供方客户端凭据，并在提供方登记 `{GOPULSE_AUTH_PUBLIC_API_BASE_URL}/api/v1/auth/oauth/{provider}/callback`。二维码与 OAuth 均使用 `GOPULSE_AUTH_WEB_BASE_URL`、`GOPULSE_AUTH_PUBLIC_API_BASE_URL`，不会从请求 Host 推导。
 - 升级到关系扩展需执行 000004 迁移（新增 5 张表，不回填历史数据）；已有双向关注自动视为互关好友。旧前端仍可正常调用关注接口，新字段为向后兼容的附加字段。详细规则与设计见 [关系扩展功能实现计划](plan/GoPulse-关系扩展功能实现.md)。
 - 升级到互动扩展需执行 000005 迁移（`comments` 扩列、新增 `comment_likes` 表与 `notifications.root_id`）；既有评论自动视为一级评论，无需回填。新增 `comment_reply_created`/`comment_like_created` 事件与通知类型 `4/5`，需要新消费者支持并完成通知队列绑定；旧消费者遇到未知事件类型会转入死信队列，因此升级时需先暂停入口流量、停止全部旧实例，再启动新版本并确认迁移与绑定后恢复流量，保留队列、DLQ 与 Outbox 数据。前端与后端需同步升级，旧前端不认识通知类型 `4/5`。
+- 升级到发现扩展需执行 000006 迁移（只新增 `search_term_buckets`，不回填历史搜索数据，不修改现有表）。旧客户端不受影响；新增接口为新增路径，新增 Redis Key 均为可重建缓存或短周期计数/去重 Key，清空 Redis 后热搜词从小时桶重建、推荐快照重新物化。不新增 RabbitMQ 队列或绑定，无需停流量或重建拓扑；前端与后端可同步升级以启用 `/discover` 发现页。
 - 从只支持关注事件的旧版本升级时，不能与新增点赞、评论事件的版本混合滚动发布。必须先暂停入口流量、停止全部旧实例，再启动新实例；保留队列、绑定、死信和 Outbox 数据。回滚版本也必须支持这些事件的解码、消费、绑定和可靠投递规则。Feed 队列与绑定同样需要保留。
 
 ## 开发与检查
@@ -293,7 +311,7 @@ PR 以及 `main`、`main-refactor`、`develop/**` 分支的推送会运行 [`.gi
 .github/workflows/   CI 工作流
 cmd/server/          后端入口与后台任务生命周期
 cmd/migrate/         数据库迁移命令
-internal/modules/    user、account、post、media、follow、interaction、notification、feed、hot
+internal/modules/    user、account、post、media、follow、interaction、notification、feed、hot、search、discover
 internal/auth/       JWT、登录态和登录限流
 internal/outbox/     事务内事件写入
 internal/relay/      事件投递

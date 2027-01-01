@@ -2492,3 +2492,207 @@ body:has(.ui-root[data-device="mobile"][data-screen="detail"]) .app-toast { bott
   .ui-root .comment-head { gap: 4px 6px; }
   .ui-root .comment-friend-hint { white-space: normal; }
 }
+
+/* 发现页与搜索 */
+.ui-root .discover-head { margin-bottom: 20px; }
+.ui-root .discover-search { margin-bottom: 18px; }
+.ui-root .discover-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ui-root .discover-search-row:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.ui-root .discover-search-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-faint);
+}
+.ui-root .discover-search-icon .icon { width: 18px; height: 18px; }
+.ui-root .discover-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  outline: none;
+}
+.ui-root .discover-search-input::placeholder { color: var(--ink-faint); }
+.ui-root .discover-hint {
+  margin: -8px 0 14px;
+  color: #B45309;
+  font-size: 12px;
+}
+.ui-root .discover-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.ui-root .discover-tab {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ui-root .discover-tab:hover { background: var(--surface-sunken); color: var(--ink); }
+.ui-root .discover-tab.is-active {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+.ui-root .discover-section { margin-bottom: 26px; }
+.ui-root .discover-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.ui-root .discover-section-head h2 {
+  margin: 2px 0 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.ui-root .discover-section-desc {
+  margin: 5px 0 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ui-root .discover-note {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+}
+.ui-root .hot-search-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-root .hot-search-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ui-root .hot-search-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.ui-root .hot-search-rank {
+  color: var(--signal);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ui-root .hot-search-keyword {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-root .hot-search-count {
+  color: var(--ink-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.ui-root .search-user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ui-root .search-user-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ui-root .search-user-row:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.ui-root .search-user-row > .icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-faint);
+}
+.ui-root .search-user-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.ui-root .search-user-name {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.ui-root .search-user-handle {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.ui-root .search-user-bio {
+  margin-top: 2px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .ui-root .discover-search-row {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+  .ui-root .discover-search-input {
+    flex: 1 1 calc(100% - 34px);
+  }
+  .ui-root .discover-search-row .btn { flex: 1 1 auto; }
+  .ui-root .discover-tabs { margin-bottom: 12px; }
+  .ui-root .discover-section-head { flex-direction: column; align-items: stretch; }
+  .ui-root .discover-section-head .btn { align-self: flex-start; }
+  .ui-root .hot-search-chip { padding: 6px 10px; font-size: 12px; }
+  .ui-root .search-user-row { padding: 10px 12px; }
+}

@@ -163,6 +163,43 @@ hot:
     smoothing_hours: 2      # 帖龄平滑项（小时），[1e-6, 1e6] 内的有限数
     exponent: 1.2           # 帖龄指数，(0, 10] 内的有限数
 
+search:
+  read_timeout: 5s              # 搜索查询（MySQL）单次总期限，必须大于 0
+  page:
+    default_limit: 20           # 省略 limit 时返回条数，至少为 1
+    max_limit: 50               # 单页上限，不小于 default_limit 且不超过 100
+  rate_limit:
+    window: 1m                  # 搜索 IP 限流窗口，至少为 1s
+    ip_limit: 60                # 每个 IP 在窗口内允许的搜索请求数
+  term_dedupe_ttl: 10m          # 同一主体+关键词的计数去重窗口，必须大于 0
+  hot:
+    page:
+      default_limit: 10         # 热搜词省略 limit 时返回条数，至少为 1
+      max_limit: 20             # 热搜词单页上限，不小于 default_limit 且不超过 50
+    read:
+      timeout: 10s              # 热搜词读取总期限，必须大于 materialize.timeout
+    materialize:
+      interval: 5m              # 热搜词定时物化周期，至少为 1s 且小于 rank_ttl
+      timeout: 5s               # 一次热搜词构建与发布期限，必须大于 0
+      lock_ttl: 10s             # 热搜词构建锁 TTL，不能小于 materialize.timeout
+    rank_ttl: 30m               # 热搜词榜单与就绪标记 TTL，必须大于 materialize.interval
+    window: 24h                 # 统计窗口，必须为整小时且至少 1h、不大于 retention
+    retention: 168h             # 小时桶保留时间，不小于 window
+
+discover:
+  page:
+    default_limit: 20           # 省略 limit 时返回条数，至少为 1
+    max_limit: 50               # 单页上限，不小于 default_limit 且不超过 100
+  read:
+    timeout: 10s                # 推荐 Feed 单次读取总期限，必须大于 materialize.timeout
+  materialize:
+    interval: 5m                # 推荐快照定时物化周期，至少为 1s 且小于 rank_ttl
+    timeout: 5s                 # 一次推荐快照构建与发布期限，必须大于 0
+    lock_ttl: 10s               # 推荐构建锁 TTL，不能小于 materialize.timeout
+  rank_ttl: 30m                 # 推荐榜单与就绪标记 TTL，必须大于 materialize.interval
+  window: 72h                   # 推荐候选时间窗口，必须在 1h～720h 内
+  max_per_author: 2             # 每个作者进入 Top500 的最大帖子数，1～10
+
 relay:
   poll_interval: 1s         # 空闲轮询间隔，也是失败退避起点，至少 100ms
   max_backoff: 30s          # 连续失败退避上限，不小于 poll_interval

@@ -9,6 +9,13 @@ export interface User extends Author {
   created_at: string
   updated_at: string
 }
+export interface SearchUser extends Author {
+  bio: string
+}
+export interface HotSearchTerm {
+  keyword: string
+  search_count: number
+}
 export interface PublicUser extends User {
   post_count: number
   following_count: number

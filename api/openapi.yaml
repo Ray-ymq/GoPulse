@@ -33,6 +33,10 @@ tags:
     description: 当前用户的关注 Feed
   - name: hot
     description: 全站热榜
+  - name: search
+    description: 用户/帖子搜索与热搜词
+  - name: discover
+    description: 发现页推荐 Feed
 security:
   - bearerAuth: []
 paths:
@@ -1953,6 +1957,163 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/search/posts:
+    get:
+      tags: [search]
+      summary: 搜索帖子
+      description: |
+        按关键词对帖子正文做字面子串匹配，按帖子 ID 倒序游标分页。
+
+        - 公开接口，使用可选鉴权：`security: []` 表示允许匿名访问；携带有效 Bearer Token 时
+          按当前浏览者过滤双向拉黑关系与屏蔽作者，凭据无效时静默按匿名处理，不返回 `401`。
+        - `q` 必填：去除首尾空白、内部连续空白折叠为单个空格后，按 Unicode 码点计数必须为
+          1～50，拒绝 NUL 与控制字符；空串、超长或含控制字符返回 `400`。
+        - `q` 中的 `\`、`%`、`_` 按普通字符字面匹配，不作为 LIKE 通配符。
+        - `limit`：省略时取 `search.page.default_limit`（默认 20），必须是 1～`search.page.max_limit`
+          （默认 50）的整数；`cursor`：上一页最后一条结果的帖子 ID，作为 `id < cursor` 的排他上界。
+        - 只返回 `status = 0` 且作者行存在、作者未注销的帖子；作者被禁用不影响其历史帖子可见。
+        - 成功的第一页搜索（未提供 `cursor`）会以规范化小写关键词计入热搜词小时桶，
+          同一用户或来源 IP 在去重窗口内对同一关键词只计一次；记录失败不影响响应。
+        - 搜索先经过独立 IP 限流（`ratelimit:search:ip:{ip}`，默认每 IP 每分钟 60 次），
+          超限返回 `429` 并带 `Retry-After`；Redis 不可用返回 `503`。单次查询受
+          `search.read_timeout`（默认 5 秒）限制，超时或 MySQL 错误返回 `503`。
+      operationId: searchPosts
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/SearchCursor'
+        - $ref: '#/components/parameters/SearchLimit'
+      responses:
+        '200':
+          description: 帖子搜索结果
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/search/users:
+    get:
+      tags: [search]
+      summary: 搜索用户
+      description: |
+        按用户名或昵称做字面子串匹配（任一命中即可），按用户 ID 倒序游标分页；简介不参与匹配。
+
+        - 公开接口，使用可选鉴权：携带有效 Bearer Token 时按当前浏览者过滤双向拉黑关系，
+          屏蔽不隐藏用户资料；凭据无效时静默按匿名处理。
+        - 只返回 `status = 0` 的正常用户；禁用与已注销账号不出现。
+        - `q`、`cursor`、`limit` 规则与 `GET /api/v1/search/posts` 相同；`next_cursor` 为本页最后
+          一条用户 ID，无更多结果时为 `null`。
+        - 成功的第一页搜索同样按规范化小写关键词记录热搜词；限流、超时与错误规则同帖子搜索。
+      operationId: searchUsers
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/SearchCursor'
+        - $ref: '#/components/parameters/SearchLimit'
+      responses:
+        '200':
+          description: 用户搜索结果
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchUserPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/search/hot:
+    get:
+      tags: [search]
+      summary: 热搜词
+      description: |
+        返回最近 24 小时小时桶聚合的热搜词快照前 `limit` 条，按搜索次数倒序、同次数按关键词字典序升序。
+
+        - 公开接口，不需要登录；全局聚合，不按浏览者的拉黑或屏蔽关系过滤。
+        - 快照由后台 worker 默认每 5 分钟物化 Top100 到 Redis，读取不续期；读取未命中时
+          回源 MySQL 构建，构建锁被占用或失败时直接查询 MySQL 返回当前前 `limit` 条。
+        - `limit`：省略时取 `search.hot.page.default_limit`（默认 10），必须是 1～
+          `search.hot.page.max_limit`（默认 20）的整数，非法返回 `400`。
+        - 没有热搜词时 `items` 为 `[]`。读取受 `search.hot.read.timeout`（默认 10 秒）限制；
+          Redis 不可用返回 `503`，不直接回源 MySQL。
+      operationId: getHotSearchTerms
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/HotSearchLimit'
+      responses:
+        '200':
+          description: 热搜词列表
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HotSearchTermListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/discover:
+    get:
+      tags: [discover]
+      summary: 推荐 Feed
+      description: |
+        返回发现页推荐流一页，按整数推荐分与帖子 ID 双键倒序游标分页。
+
+        - 公开接口，使用可选鉴权：`security: []` 表示允许匿名访问；携带有效 Bearer Token 时
+          排除本人帖子、已关注作者、已点赞/已收藏帖子、双向拉黑作者与已屏蔽作者；凭据无效时
+          静默按匿名处理。
+        - 候选来自后台默认每 5 分钟物化的最近 72 小时正常帖子 Top500 快照（每作者最多 2 条），
+          评分沿用热榜互动权重与新鲜度公式并缩放为整数；个性化只影响过滤，不改变候选顺序。
+        - `cursor`：上一页返回的 `next_cursor`，格式为 `<score>:<post_id>`；`score` 为
+          0～9007199254740991 的无前导零非负十进制整数（允许 `0`），`post_id` 为正十进制整数；
+          非法返回 `400`。`next_cursor` 只基于本页最后一条可见帖子生成，被过滤候选不产生游标。
+        - `limit`：省略时取 `discover.page.default_limit`（默认 20），必须是 1～
+          `discover.page.max_limit`（默认 50）的整数，非法返回 `400`。
+        - 被过滤后不足一页时返回实际可见条数且 `next_cursor` 为 `null`，不回填 Top500 之外的帖子；
+          正文、计数与图片始终读取 MySQL 当前行，不返回已删除帖子或已注销作者内容。
+        - 读取未命中时回源构建；构建锁被占用或失败时直接查询 MySQL 降级。整个读取受
+          `discover.read.timeout`（默认 10 秒）限制；Redis 不可用返回 `503`。
+      operationId: getDiscoverFeed
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/DiscoverCursor'
+        - $ref: '#/components/parameters/DiscoverLimit'
+      responses:
+        '200':
+          description: 推荐 Feed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoverPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/auth/methods:
     get:
       tags: [auth]
@@ -2642,6 +2803,70 @@ components:
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
+    SearchQuery:
+      name: q
+      in: query
+      required: true
+      description: |
+        搜索关键词。去除首尾 Unicode 空白并将内部连续空白折叠为单个 ASCII 空格后，
+        按 Unicode 码点计数必须为 1～50；拒绝 NUL 与控制字符；非法返回 `400`。
+        帖子搜索匹配正文，用户搜索匹配用户名或昵称；`\`、`%`、`_` 按字面字符匹配。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 50
+    SearchCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，即帖子 ID 或用户 ID，作为 `id < cursor` 的排他上界；
+        必须是正十进制整数（无符号、空白与前导零），非法返回 `400`。省略表示第一页。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    SearchLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `search.page.default_limit`（默认 20）。
+        必须是 1～`search.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    HotSearchLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        返回条数，省略时取 `search.hot.page.default_limit`（默认 10）。
+        必须是 1～`search.hot.page.max_limit`（默认 20）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    DiscoverCursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        上一页返回的 `next_cursor`，格式为 `<score>:<post_id>`，作为
+        `(score, post_id)` 降序的排他上界。`score` 为 0 或非零开头无前导零的非负十进制整数
+        （最大 9007199254740991），`post_id` 为正十进制整数；非法返回 `400`。省略表示第一页。
+      schema:
+        type: string
+        pattern: '^(0|[1-9][0-9]*):[1-9][0-9]*$'
+        examples: ['123456:2131807509009141760']
+    DiscoverLimit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        单页条数，省略时取 `discover.page.default_limit`（默认 20）。
+        必须是 1～`discover.page.max_limit`（默认 50）的整数，越界返回 `400`。
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
   responses:
     BadRequest:
       description: JSON、字段类型或字段值不符合要求（`40001`）
@@ -2749,7 +2974,7 @@ components:
                 message: 请求体过大
                 request_id: 300db5554b132eb240cfd2d41e45916f
     TooManyRequests:
-      description: 注册、登录或图片上传请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
+      description: 注册、登录、图片上传或搜索请求触发限流（`42901`），`Retry-After` 为窗口剩余秒数
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
@@ -3953,6 +4178,104 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/HotList'
+    SearchUser:
+      type: object
+      description: 用户搜索结果中的用户资料
+      required: [id, username, nickname, avatar_url, bio]
+      properties:
+        id:
+          type: string
+          description: 用户 ID 的十进制字符串
+          examples: ['2131807509009141700']
+        username:
+          type: string
+          maxLength: 32
+        nickname:
+          type: string
+          maxLength: 32
+        avatar_url:
+          type: string
+          maxLength: 255
+        bio:
+          type: string
+          maxLength: 255
+    SearchUserPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 用户搜索结果列表，为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/SearchUser'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: 有更多数据时是本页最后一条用户 ID，已到末页时为 `null`
+          examples: ['2131807509009141700']
+    SearchUserPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SearchUserPage'
+    HotSearchTerm:
+      type: object
+      description: 一条热搜词及其最近 24 小时内的搜索次数
+      required: [keyword, search_count]
+      properties:
+        keyword:
+          type: string
+          description: 规范化后的小写搜索词
+        search_count:
+          type: integer
+          minimum: 1
+          description: 统计窗口内的搜索次数
+    HotSearchTermList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: 按搜索次数倒序、同次数按关键词字典序升序排列；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/HotSearchTerm'
+    HotSearchTermListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/HotSearchTermList'
+    DiscoverPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: 推荐帖子列表，元素结构与 `Post` 一致；为空时是 `[]`，不是 `null`
+          items:
+            $ref: '#/components/schemas/Post'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: |
+            还有可见候选时是本页最后一条可见帖子的 `<score>:<post_id>`，
+            快照候选耗尽或没有更多可见帖子时为 `null`
+          examples: ['123456:2131807509009141760']
+    DiscoverPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/DiscoverPage'
     AuthMethodsResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'

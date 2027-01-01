@@ -114,6 +114,10 @@ export default function CommunityLayout() {
               <Icon name="home" />
               <span>关注流</span>
             </NavLink>
+            <NavLink className="rail-link" to="/discover">
+              <Icon name="compass" />
+              <span>发现</span>
+            </NavLink>
             <NavLink className="rail-link" to="/hot">
               <Icon name="flame" />
               <span>热榜</span>
@@ -223,9 +227,9 @@ export default function CommunityLayout() {
               <Icon name="home" />
               <span>关注</span>
             </NavLink>
-            <NavLink className="mobile-nav-btn" to="/hot">
-              <Icon name="flame" />
-              <span>热榜</span>
+            <NavLink className="mobile-nav-btn" to="/discover">
+              <Icon name="compass" />
+              <span>发现</span>
             </NavLink>
             <button
               type="button"

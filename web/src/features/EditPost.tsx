@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react'
 import { request, StaleSessionError, unknownResult } from '../api/http'
 import type { Post } from '../api/types'
 import { useFeedback } from '../app/Feedback'
-import { session } from '../auth/session'
+import { queryClient } from '../app/queryClient'
+import { session, sessionKey } from '../auth/session'
 import { Dialog, Failure } from '../components/ui/UI'
 import { codepoints, contentError } from '../lib/utils'
 import { patchPost } from './posts'
@@ -56,6 +57,12 @@ export function EditPost({
       })
       if (!session.owns(captured)) return
       patchPost(post.id, updated)
+      void queryClient.invalidateQueries({
+        queryKey: sessionKey(captured.epoch, 'discover'),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: sessionKey(captured.epoch, 'search'),
+      })
       onClose()
       feedback('帖子已更新')
     } catch (failure) {

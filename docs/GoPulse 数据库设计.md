@@ -4,7 +4,7 @@
 
 ## 表总览
 
-当前迁移共 17 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间；关系扩展新增 `user_blocks`、`user_mutes`、`friend_groups`、`friend_group_members` 与 `friend_requests`；互动扩展新增 `comment_likes`，并为 `comments` 增加楼层、回复与点赞计数字段，为 `notifications` 增加 `root_id`。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
+当前迁移共 18 张表：业务表、1 张事务发件箱表以及扩展表。账号扩展新增 `user_oauth_identities` 与 `email_tasks`，并为 `users` 增加邮箱、登录态版本和注销字段；内容扩展新增 `post_images`，并为 `posts` 增加编辑时间；关系扩展新增 `user_blocks`、`user_mutes`、`friend_groups`、`friend_group_members` 与 `friend_requests`；互动扩展新增 `comment_likes`，并为 `comments` 增加楼层、回复与点赞计数字段，为 `notifications` 增加 `root_id`；发现扩展新增 `search_term_buckets`。各表 `id` 均为业务生成的 `BIGINT UNSIGNED` 雪花 ID，不使用自增；时间字段统一保存 UTC 时间。关联字段不建立外键。
 
 | 表名 | 作用 |
 |---|---|
@@ -25,6 +25,7 @@
 | `friend_groups` | 好友分组 |
 | `friend_group_members` | 好友与分组归属，每个好友最多属于一个分组 |
 | `friend_requests` | 好友申请及处理状态 |
+| `search_term_buckets` | 搜索词小时桶计数 |
 
 ## 1. users — 用户
 
@@ -524,3 +525,24 @@ ALTER TABLE notifications
 - 评论/回复写事务先按用户 ID 升序 `FOR SHARE` 锁定操作者与相关作者账号行并复核操作者状态与 `auth_version`；随后按“一级评论 → 回复 → 帖子”的顺序锁定已有评论与帖子行，再写 outbox 并通过 `FOR SHARE` 回读计数。评论点赞重复分支先确认关系存在，再锁定目标评论与所属帖子复核可见性。
 - 账号注销清理事务使用 `READ COMMITTED`：先删除本人发起的评论点赞/帖子点赞/收藏并暂存计数变化，再按 ID 升序锁定相关楼层与回复，完成全部评论软删除、楼层回复数与评论点赞数修正后才锁定帖子修正帖子计数与软删除本人帖子，最后清理其余数据并写入 `purged_at`。
 - 评论区 `relation` 字段按当前页作者 ID 批量查询双向关注、分组归属与待处理好友申请，不逐条查询；分组名只返回给当前浏览者本人。
+
+## 16. 发现扩展（迁移 000006）
+
+`000006_discovery_extensions` 只新增 `search_term_buckets` 一张表，不修改既有表；搜索与推荐 Feed 不新增业务表，推荐 Feed 的候选与分数只存在于 Redis 快照，权威数据仍是 `posts`、`users`、`follows`、`post_likes`、`post_collects`、`user_blocks`、`user_mutes`。`down` 会删除该表并丢失热搜词小时桶计数。
+
+```sql
+CREATE TABLE search_term_buckets (
+  keyword      VARCHAR(100) NOT NULL COMMENT '规范化小写搜索词',
+  bucket_start DATETIME(3)  NOT NULL COMMENT 'UTC 小时桶起点',
+  search_count INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '该小时桶内搜索次数',
+  updated_at   DATETIME(3)  NOT NULL COMMENT '最后更新时间（UTC 毫秒）',
+  PRIMARY KEY (keyword, bucket_start),
+  KEY idx_bucket (bucket_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='搜索词小时桶计数';
+```
+
+- `keyword` 保存规范化后的小写搜索词（去除首尾空白、内部连续空白折叠为单空格后转小写）；使用 `utf8mb4_bin` 保证不同字符串不会因排序规则被合并，长度 100 字符容纳 50 码点关键词转小写后的少量长度扩展。
+- `bucket_start` 为当前 UTC 小时的整点时间；主键 `(keyword, bucket_start)` 支撑按关键词+小时原子 upsert（`ON DUPLICATE KEY UPDATE search_count = search_count + 1`）与唯一计数，`idx_bucket` 支撑按时间窗口聚合与过期清理。
+- 表内不保存用户 ID、IP 或原始大小写，只保存聚合后的关键词小时计数；账号注销清理 worker 无需处理该表。
+- 热搜词快照统计最近 24 小时小时桶（含当前小时）并按 `SUM(search_count)` 取 Top100；物化 worker 在持有刷新锁时按批删除 `bucket_start < 当前小时 - 168h` 的过期桶，单批最多 1000 行。
+- 搜索为实时 MySQL 查询，不写业务事件；推荐 Feed 读取时从 MySQL 补全当前帖子与作者并应用拉黑、屏蔽、关注、点赞、收藏等过滤，均不新增 RabbitMQ 拓扑或 outbox 事件。

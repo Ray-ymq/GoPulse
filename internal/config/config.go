@@ -46,6 +46,12 @@ const (
 	MaxFeedPageLimit = 100
 	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
 	MaxHotPageLimit = 100
+	// MaxSearchPageLimit 是搜索接口单页条数的硬上限。
+	MaxSearchPageLimit = 100
+	// MaxHotSearchPageLimit 是热搜词接口单页条数的硬上限。
+	MaxHotSearchPageLimit = 50
+	// MaxDiscoverPageLimit 是推荐 Feed 单页条数的硬上限。
+	MaxDiscoverPageLimit = 100
 	// MaxMediaImagesPerPost 是单帖图片数量的硬上限，与 post_images.position 的约定一致。
 	MaxMediaImagesPerPost = 9
 	// MaxMediaFileBytes 是单张上传文件的硬上限，避免单请求占用过多内存。
@@ -87,6 +93,8 @@ type Config struct {
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
 	Relation     RelationConfig     `mapstructure:"relation"`
 	Hot          HotConfig          `mapstructure:"hot"`
+	Search       SearchConfig       `mapstructure:"search"`
+	Discover     DiscoverConfig     `mapstructure:"discover"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Feed         FeedConfig         `mapstructure:"feed"`
@@ -319,6 +327,71 @@ type HotScoreConfig struct {
 	CollectWeight  float64 `mapstructure:"collect_weight"`
 	SmoothingHours float64 `mapstructure:"smoothing_hours"`
 	Exponent       float64 `mapstructure:"exponent"`
+}
+
+// SearchConfig 是搜索与热搜词模块的参数。
+type SearchConfig struct {
+	// ReadTimeout 限制单次搜索查询的总期限。
+	ReadTimeout time.Duration         `mapstructure:"read_timeout"`
+	Page        SearchPageConfig      `mapstructure:"page"`
+	RateLimit   SearchRateLimitConfig `mapstructure:"rate_limit"`
+	// TermDedupeTTL 是同一主体+关键词的计数去重窗口。
+	TermDedupeTTL time.Duration   `mapstructure:"term_dedupe_ttl"`
+	Hot           SearchHotConfig `mapstructure:"hot"`
+}
+
+// SearchPageConfig 是搜索列表的参数。
+type SearchPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// SearchRateLimitConfig 是搜索 IP 限流的参数。
+type SearchRateLimitConfig struct {
+	Window  time.Duration `mapstructure:"window"`
+	IPLimit int           `mapstructure:"ip_limit"`
+}
+
+// SearchHotConfig 是热搜词统计与物化的参数。
+type SearchHotConfig struct {
+	Page        SearchHotPageConfig  `mapstructure:"page"`
+	Read        SearchHotReadConfig  `mapstructure:"read"`
+	Materialize HotMaterializeConfig `mapstructure:"materialize"`
+	RankTTL     time.Duration        `mapstructure:"rank_ttl"`
+	Window      time.Duration        `mapstructure:"window"`
+	Retention   time.Duration        `mapstructure:"retention"`
+}
+
+// SearchHotPageConfig 是热搜词列表的参数。
+type SearchHotPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// SearchHotReadConfig 是热搜词单次读取的参数。
+type SearchHotReadConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// DiscoverConfig 是推荐 Feed 模块的参数。
+type DiscoverConfig struct {
+	Page         DiscoverPageConfig   `mapstructure:"page"`
+	Read         DiscoverReadConfig   `mapstructure:"read"`
+	Materialize  HotMaterializeConfig `mapstructure:"materialize"`
+	RankTTL      time.Duration        `mapstructure:"rank_ttl"`
+	Window       time.Duration        `mapstructure:"window"`
+	MaxPerAuthor int                  `mapstructure:"max_per_author"`
+}
+
+// DiscoverPageConfig 是推荐 Feed 列表的参数。
+type DiscoverPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// DiscoverReadConfig 是推荐 Feed 单次读取的参数。
+type DiscoverReadConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
 }
 
 // RelayConfig 是 outbox 投递器的参数。
@@ -713,6 +786,108 @@ func (c *Config) Validate() error {
 			c.Hot.Materialize.Interval, c.Hot.RankTTL)
 	}
 	validateHotScore(add, c.Hot.Score)
+
+	// 搜索与发现参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Search.Page.DefaultLimit < 1 {
+		add("search.page.default_limit 至少为 1，当前为 %d", c.Search.Page.DefaultLimit)
+	}
+	if c.Search.Page.MaxLimit < c.Search.Page.DefaultLimit {
+		add("search.page.max_limit 不能小于 search.page.default_limit（%d），当前为 %d",
+			c.Search.Page.DefaultLimit, c.Search.Page.MaxLimit)
+	}
+	if c.Search.Page.MaxLimit > MaxSearchPageLimit {
+		add("search.page.max_limit 不能超过 %d，当前为 %d",
+			MaxSearchPageLimit, c.Search.Page.MaxLimit)
+	}
+	validatePositive(add, "search.read_timeout", c.Search.ReadTimeout)
+	if c.Search.RateLimit.Window < time.Second {
+		add("search.rate_limit.window 至少为 1s，当前为 %s", c.Search.RateLimit.Window)
+	}
+	validatePositiveInt(add, "search.rate_limit.ip_limit", c.Search.RateLimit.IPLimit)
+	validatePositive(add, "search.term_dedupe_ttl", c.Search.TermDedupeTTL)
+	if c.Search.Hot.Page.DefaultLimit < 1 {
+		add("search.hot.page.default_limit 至少为 1，当前为 %d", c.Search.Hot.Page.DefaultLimit)
+	}
+	if c.Search.Hot.Page.MaxLimit < c.Search.Hot.Page.DefaultLimit {
+		add("search.hot.page.max_limit 不能小于 search.hot.page.default_limit（%d），当前为 %d",
+			c.Search.Hot.Page.DefaultLimit, c.Search.Hot.Page.MaxLimit)
+	}
+	if c.Search.Hot.Page.MaxLimit > MaxHotSearchPageLimit {
+		add("search.hot.page.max_limit 不能超过 %d，当前为 %d",
+			MaxHotSearchPageLimit, c.Search.Hot.Page.MaxLimit)
+	}
+	validatePositive(add, "search.hot.read.timeout", c.Search.Hot.Read.Timeout)
+	if c.Search.Hot.Materialize.Interval < time.Second {
+		add("search.hot.materialize.interval 至少为 1s，当前为 %s", c.Search.Hot.Materialize.Interval)
+	}
+	validatePositive(add, "search.hot.materialize.timeout", c.Search.Hot.Materialize.Timeout)
+	validatePositive(add, "search.hot.materialize.lock_ttl", c.Search.Hot.Materialize.LockTTL)
+	validatePositive(add, "search.hot.rank_ttl", c.Search.Hot.RankTTL)
+	if c.Search.Hot.Read.Timeout > 0 && c.Search.Hot.Materialize.Timeout > 0 &&
+		c.Search.Hot.Read.Timeout <= c.Search.Hot.Materialize.Timeout {
+		add("search.hot.read.timeout 必须大于 search.hot.materialize.timeout（%s），当前为 %s",
+			c.Search.Hot.Materialize.Timeout, c.Search.Hot.Read.Timeout)
+	}
+	if c.Search.Hot.Materialize.Timeout > 0 && c.Search.Hot.Materialize.LockTTL > 0 &&
+		c.Search.Hot.Materialize.LockTTL < c.Search.Hot.Materialize.Timeout {
+		add("search.hot.materialize.lock_ttl 不能小于 search.hot.materialize.timeout（%s），当前为 %s",
+			c.Search.Hot.Materialize.Timeout, c.Search.Hot.Materialize.LockTTL)
+	}
+	if c.Search.Hot.Materialize.Interval > 0 && c.Search.Hot.RankTTL > 0 &&
+		c.Search.Hot.RankTTL <= c.Search.Hot.Materialize.Interval {
+		add("search.hot.rank_ttl 必须大于 search.hot.materialize.interval（%s），当前为 %s",
+			c.Search.Hot.Materialize.Interval, c.Search.Hot.RankTTL)
+	}
+	if c.Search.Hot.Window <= 0 || c.Search.Hot.Window%time.Hour != 0 {
+		add("search.hot.window 必须为整小时且大于 0，当前为 %s", c.Search.Hot.Window)
+	}
+	if c.Search.Hot.Window < time.Hour {
+		add("search.hot.window 至少为 1h，当前为 %s", c.Search.Hot.Window)
+	}
+	if c.Search.Hot.Retention < c.Search.Hot.Window {
+		add("search.hot.retention 不能小于 search.hot.window（%s），当前为 %s",
+			c.Search.Hot.Window, c.Search.Hot.Retention)
+	}
+
+	if c.Discover.Page.DefaultLimit < 1 {
+		add("discover.page.default_limit 至少为 1，当前为 %d", c.Discover.Page.DefaultLimit)
+	}
+	if c.Discover.Page.MaxLimit < c.Discover.Page.DefaultLimit {
+		add("discover.page.max_limit 不能小于 discover.page.default_limit（%d），当前为 %d",
+			c.Discover.Page.DefaultLimit, c.Discover.Page.MaxLimit)
+	}
+	if c.Discover.Page.MaxLimit > MaxDiscoverPageLimit {
+		add("discover.page.max_limit 不能超过 %d，当前为 %d",
+			MaxDiscoverPageLimit, c.Discover.Page.MaxLimit)
+	}
+	validatePositive(add, "discover.read.timeout", c.Discover.Read.Timeout)
+	if c.Discover.Materialize.Interval < time.Second {
+		add("discover.materialize.interval 至少为 1s，当前为 %s", c.Discover.Materialize.Interval)
+	}
+	validatePositive(add, "discover.materialize.timeout", c.Discover.Materialize.Timeout)
+	validatePositive(add, "discover.materialize.lock_ttl", c.Discover.Materialize.LockTTL)
+	validatePositive(add, "discover.rank_ttl", c.Discover.RankTTL)
+	if c.Discover.Read.Timeout > 0 && c.Discover.Materialize.Timeout > 0 &&
+		c.Discover.Read.Timeout <= c.Discover.Materialize.Timeout {
+		add("discover.read.timeout 必须大于 discover.materialize.timeout（%s），当前为 %s",
+			c.Discover.Materialize.Timeout, c.Discover.Read.Timeout)
+	}
+	if c.Discover.Materialize.Timeout > 0 && c.Discover.Materialize.LockTTL > 0 &&
+		c.Discover.Materialize.LockTTL < c.Discover.Materialize.Timeout {
+		add("discover.materialize.lock_ttl 不能小于 discover.materialize.timeout（%s），当前为 %s",
+			c.Discover.Materialize.Timeout, c.Discover.Materialize.LockTTL)
+	}
+	if c.Discover.Materialize.Interval > 0 && c.Discover.RankTTL > 0 &&
+		c.Discover.RankTTL <= c.Discover.Materialize.Interval {
+		add("discover.rank_ttl 必须大于 discover.materialize.interval（%s），当前为 %s",
+			c.Discover.Materialize.Interval, c.Discover.RankTTL)
+	}
+	if c.Discover.Window < time.Hour || c.Discover.Window > 720*time.Hour {
+		add("discover.window 必须在 1h-720h 之间，当前为 %s", c.Discover.Window)
+	}
+	if c.Discover.MaxPerAuthor < 1 || c.Discover.MaxPerAuthor > 10 {
+		add("discover.max_per_author 必须在 1-10 之间，当前为 %d", c.Discover.MaxPerAuthor)
+	}
 
 	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
 	if c.Relay.PollInterval < MinPollInterval {
@@ -1153,6 +1328,32 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("hot.score.collect_weight", 2.0)
 	v.SetDefault("hot.score.smoothing_hours", 2.0)
 	v.SetDefault("hot.score.exponent", 1.2)
+
+	v.SetDefault("search.read_timeout", 5*time.Second)
+	v.SetDefault("search.page.default_limit", 20)
+	v.SetDefault("search.page.max_limit", 50)
+	v.SetDefault("search.rate_limit.window", time.Minute)
+	v.SetDefault("search.rate_limit.ip_limit", 60)
+	v.SetDefault("search.term_dedupe_ttl", 10*time.Minute)
+	v.SetDefault("search.hot.page.default_limit", 10)
+	v.SetDefault("search.hot.page.max_limit", 20)
+	v.SetDefault("search.hot.read.timeout", 10*time.Second)
+	v.SetDefault("search.hot.materialize.interval", 5*time.Minute)
+	v.SetDefault("search.hot.materialize.timeout", 5*time.Second)
+	v.SetDefault("search.hot.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("search.hot.rank_ttl", 30*time.Minute)
+	v.SetDefault("search.hot.window", 24*time.Hour)
+	v.SetDefault("search.hot.retention", 168*time.Hour)
+
+	v.SetDefault("discover.page.default_limit", 20)
+	v.SetDefault("discover.page.max_limit", 50)
+	v.SetDefault("discover.read.timeout", 10*time.Second)
+	v.SetDefault("discover.materialize.interval", 5*time.Minute)
+	v.SetDefault("discover.materialize.timeout", 5*time.Second)
+	v.SetDefault("discover.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("discover.rank_ttl", 30*time.Minute)
+	v.SetDefault("discover.window", 72*time.Hour)
+	v.SetDefault("discover.max_per_author", 2)
 
 	v.SetDefault("relay.poll_interval", time.Second)
 	v.SetDefault("relay.max_backoff", 30*time.Second)

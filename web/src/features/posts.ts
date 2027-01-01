@@ -2,6 +2,7 @@ import { useInfiniteQuery, type InfiniteData } from '@tanstack/react-query'
 import { request } from '../api/http'
 import type { Page, Post } from '../api/types'
 import { queryClient } from '../app/queryClient'
+import { session } from '../auth/session'
 export function usePages<T>(
   key: readonly unknown[],
   path: string,
@@ -27,6 +28,7 @@ export async function resetPages(key: readonly unknown[]) {
   await queryClient.invalidateQueries({ queryKey: key, exact: true })
 }
 export function patchPost(id: string, patch: Partial<Post>) {
+  const epoch = session.get().epoch
   queryClient.setQueriesData<Post>({ queryKey: ['post', id] }, (old) =>
     old ? { ...old, ...patch } : old,
   )
@@ -46,7 +48,12 @@ export function patchPost(id: string, patch: Partial<Post>) {
       key[0] !== 'user-posts' &&
       !(
         key[0] === 'session' &&
-        (key[2] === 'feed' || key[2] === 'likes' || key[2] === 'collects')
+        (key[2] === 'feed' ||
+          key[2] === 'likes' ||
+          key[2] === 'collects' ||
+          (key[1] === epoch &&
+            (key[2] === 'discover' ||
+              (key[2] === 'search' && key[3] === 'posts'))))
       )
     )
       continue
@@ -69,6 +76,7 @@ export function patchPost(id: string, patch: Partial<Post>) {
 }
 
 export function removePost(id: string) {
+  const epoch = session.get().epoch
   queryClient.removeQueries({ queryKey: ['post', id], exact: true })
   queryClient.setQueriesData<{ items: Post[] }>({ queryKey: ['hot'] }, (old) =>
     old ? { ...old, items: old.items.filter((post) => post.id !== id) } : old,
@@ -79,7 +87,12 @@ export function removePost(id: string) {
       key[0] !== 'user-posts' &&
       !(
         key[0] === 'session' &&
-        (key[2] === 'feed' || key[2] === 'likes' || key[2] === 'collects')
+        (key[2] === 'feed' ||
+          key[2] === 'likes' ||
+          key[2] === 'collects' ||
+          (key[1] === epoch &&
+            (key[2] === 'discover' ||
+              (key[2] === 'search' && key[3] === 'posts'))))
       )
     )
       continue

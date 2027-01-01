@@ -107,6 +107,9 @@ func MediaUploadUserKey(userID int64) string {
 	return "ratelimit:media:upload:user:" + strconv.FormatInt(userID, 10)
 }
 
+// SearchIPKey 是搜索接口按来源 IP 计数的 Key。
+func SearchIPKey(ip string) string { return "ratelimit:search:ip:" + ip }
+
 // Allow 对 key 计数一次并判断是否超限。
 // Redis 不可用时返回错误，调用方不得跳过限流。
 func (l *RateLimiter) Allow(ctx context.Context, key string, limit int) (RateLimitDecision, error) {

@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, request, StaleSessionError, unknownResult } from '../api/http'
 import type { Post } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
-import { session } from '../auth/session'
+import { session, sessionKey } from '../auth/session'
 import { patchPost, removePost } from '../features/posts'
 import { EditPost } from '../features/EditPost'
 import { PostActions } from '../components/PostActions'
@@ -59,9 +59,15 @@ function PostDetail({ id }: { id: string }) {
     setDeleteError(undefined)
     setDeleteUnknown(false)
   }
-  function finishDelete() {
+  function finishDelete(epoch: number) {
     const authorId = query.data?.author.id
     removePost(id)
+    void queryClient.invalidateQueries({
+      queryKey: sessionKey(epoch, 'discover'),
+    })
+    void queryClient.invalidateQueries({
+      queryKey: sessionKey(epoch, 'search'),
+    })
     if (authorId) {
       void queryClient.invalidateQueries({
         queryKey: ['user', authorId],
@@ -85,7 +91,7 @@ function PostDetail({ id }: { id: string }) {
     try {
       await request(`/posts/${id}`, { method: 'DELETE', auth: true })
       if (!session.owns(captured)) return
-      finishDelete()
+      finishDelete(captured.epoch)
     } catch (failure) {
       if (
         !session.owns(captured) ||
@@ -93,7 +99,7 @@ function PostDetail({ id }: { id: string }) {
       )
         return
       if (failure instanceof ApiError && failure.status === 404) {
-        finishDelete()
+        finishDelete(captured.epoch)
         return
       }
       if (unknownResult(failure)) {
@@ -108,7 +114,7 @@ function PostDetail({ id }: { id: string }) {
             checkFailure instanceof ApiError &&
             checkFailure.status === 404
           ) {
-            finishDelete()
+            finishDelete(captured.epoch)
             return
           }
           setDeleteError(failure)

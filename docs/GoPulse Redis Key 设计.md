@@ -137,3 +137,28 @@ Key 中的花括号表示占位符，实际 Key 不保留花括号。ID 使用�
 - `comments.like_count`、`comments.reply_count`、`posts.comment_count` 直接读取 MySQL 维护的冗余计数，不引入计数缓存或异步回写。
 - 评论区 `relation`（互关、好友状态与分组）在读取时按当前页作者 ID 批量查询 MySQL；关系变更继续通过 `invalidateRelationQueries` 失效前端评论与回复查询缓存。
 - 通知新增 `comment_reply_created` 与 `comment_like_created` 两类事件只扩展现有通知队列绑定，不新建 Redis Key 或 RabbitMQ 队列。
+
+## 10. 发现扩展
+
+搜索限流、搜索词去重、热搜词快照与推荐 Feed 快照均使用 Redis；热搜词与推荐快照都是可重建缓存，MySQL 中的 `search_term_buckets`、帖子/用户/关系/互动表是权威数据。两类快照沿用热榜的“MySQL 快照 + ZSet + 就绪标记 + 构建锁 + 临时 Key + 原子发布 + 读 miss 回源/降级”模式，不新增 RabbitMQ 拓扑。
+
+| Key | 类型 | 内容 | TTL |
+|---|---|---|---|
+| `ratelimit:search:ip:{ip}` | String | 来源 IP 在窗口内的搜索请求计数 | `search.rate_limit.window`，默认 1 分钟，首次计数时设置 |
+| `search:term:dedupe:{scope}:{keywordHash}` | String | 值为 `1`，同一主体+关键词在去重窗口内已计数的标记 | `search.term_dedupe_ttl`，默认 10 分钟 |
+| `hot:search:rank` | ZSet | 最近 24 小时热搜词 Top100；member 为规范化小写关键词，score 为窗口内搜索次数 | 成功发布后 `search.hot.rank_ttl`，默认 30 分钟；读取不续期 |
+| `hot:search:rank:ready` | String | 值为 `1`，表示热搜词快照有效（包括空榜单） | 与榜单同一次发布设置 30 分钟 |
+| `hot:search:rank:lock` | String | 热搜词构建锁随机 owner token | `search.hot.materialize.lock_ttl`，默认 10 秒 |
+| `hot:search:rank:tmp:{token}` | ZSet | 一次热搜词构建独占的临时榜单；发布时 RENAME 替换正式榜单 | 30 分钟 |
+| `discover:post:rank` | ZSet | 推荐候选 Top500；member 为 20 位补零帖子 ID，score 为整数推荐分 | 成功发布后 `discover.rank_ttl`，默认 30 分钟；读取不续期 |
+| `discover:post:rank:ready` | String | 值为 `1`，表示推荐快照有效（包括空榜单） | 与榜单同一次发布设置 30 分钟 |
+| `discover:post:rank:lock` | String | 推荐构建锁随机 owner token | `discover.materialize.lock_ttl`，默认 10 秒 |
+| `discover:post:rank:tmp:{token}` | ZSet | 一次推荐构建独占的临时榜单；发布时 RENAME 替换正式榜单 | 30 分钟 |
+
+- 搜索限流复用 `auth.RateLimiter` 的固定窗口 Lua 脚本：`INCR` 后仅首次 `PEXPIRE`，不续期；超限返回 `429` 与 `Retry-After`，Redis 不可用返回 `503`，不得跳过限流。计数包含随后因参数错误被拒绝的请求。
+- 搜索词去重：已登录且可选鉴权成功的请求 scope 为 `user:{userId}`，匿名或凭据无效的请求 scope 为 `ip:{clientIP}`（与限流相同方式规范化 IP）；`keywordHash` 为规范化小写关键词的 SHA-256 十六进制摘要，Key 不保存关键词原文。通过 `SET NX PX` 原子抢占，成功后才会把计数 upsert 到 MySQL `search_term_buckets`。去重或计数失败只记日志，不影响搜索响应；Key 丢失最多导致同一窗口内多计一次。
+- 热搜词快照：构建器在窗口 `[H-(window-1h), H]`（`H` 为当前 UTC 小时桶）查询 Top100，校验后写临时 Key 并发布。读取脚本原子判断 `ready` 并 `ZREVRANGE`；就绪标记存在但榜单不存在表示有效空榜单。读取命中后在内存中按 `(search_count DESC, keyword ASC)` 排序并截取前 `limit` 条，弥补 ZSet 同分按 member 字典序排列的差异；非法 member/score 跳过并记日志。
+- 推荐快照：候选为最近 72 小时内正常帖子按热榜公式缩放为整数分（`min(round(原始分×1000), 2^53-1)`），按作者保留最多 2 条后取全局 Top500。读取时按 `(score DESC, post_id DESC)` 扫描快照，分批从 MySQL 补全并应用本人、已关注作者、已点赞/收藏、拉黑/屏蔽过滤；被过滤候选不产生游标。快照只保存 ID 与整数分数，正文、计数与图片始终读取 MySQL 当前行。
+- 读 miss 状态机（两类快照一致）：`ReadSnapshot` 命中直接返回；未命中时 `AcquireMissLock`，返回“已就绪”则复查读取，锁被占用或取得锁后构建失败/未发布时释放锁并直接查询 MySQL 返回当前结果（不写缓存）；构建成功直接使用本次候选。Redis 读取或脚本错误直接返回 `503`，不直接回源 MySQL。整个读取受 `search.hot.read.timeout` / `discover.read.timeout`（默认 10 秒）限制，单次构建受 `materialize.timeout`（默认 5 秒）限制。
+- 发布脚本校验锁 token 与临时榜单 `ZCARD` 等于预期条目数：非空时 `RENAME` 临时榜单并设置榜单与就绪标记 TTL；空快照删除正式榜单、仅设置就绪标记；token 不匹配或条目数不符时不修改正式榜单、就绪标记或锁，临时 Key 由构建者清理或等待 TTL。定时 worker（`hot-search-materializer`、`discover-materializer`）默认每 5 分钟无条件 `SET NX PX` 抢刷新锁，失败时按 token 校验脚本释放锁。热搜词 worker 在同一轮中还会按批删除 `bucket_start < 当前小时 - search.hot.retention` 的过期小时桶，单批最多 1000 行。
+- Redis 丢失以上 Key 不影响 MySQL 业务数据：热搜词由小时桶重建，推荐候选由帖子与互动计数重建，限流与去重窗口重置；首次读取或 worker 下一轮会重新物化。脚本假设单 Redis 实例，未来切到 Redis Cluster 前需要重新设计多 Key 脚本的 key slot。

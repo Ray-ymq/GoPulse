@@ -11,8 +11,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取迁移文件失败: %v", err)
 	}
-	if len(entries) != 10 {
-		t.Fatalf("迁移文件数量 = %d, want 10 (five up + five down): %v", len(entries), entries)
+	if len(entries) != 12 {
+		t.Fatalf("迁移文件数量 = %d, want 12 (six up + six down): %v", len(entries), entries)
 	}
 
 	up, err := FS.ReadFile("000001_init.up.sql")
@@ -114,5 +114,29 @@ func TestMigrationsEmbedded(t *testing.T) {
 		if !strings.Contains(string(down5), want) {
 			t.Errorf("000005 down 迁移缺少 %s", want)
 		}
+	}
+
+	up6, err := FS.ReadFile("000006_discovery_extensions.up.sql")
+	if err != nil {
+		t.Fatalf("读取 000006 up 迁移失败: %v", err)
+	}
+	if got := strings.Count(string(up6), "CREATE TABLE"); got != 1 {
+		t.Errorf("000006 up 迁移包含 %d 个 CREATE TABLE, want 1", got)
+	}
+	for _, want := range []string{
+		"CREATE TABLE search_term_buckets",
+		"keyword", "bucket_start", "search_count", "updated_at",
+		"idx_bucket", "utf8mb4_bin",
+	} {
+		if !strings.Contains(string(up6), want) {
+			t.Errorf("000006 up 迁移缺少 %s", want)
+		}
+	}
+	down6, err := FS.ReadFile("000006_discovery_extensions.down.sql")
+	if err != nil {
+		t.Fatalf("读取 000006 down 迁移失败: %v", err)
+	}
+	if !strings.Contains(string(down6), "DROP TABLE IF EXISTS search_term_buckets") {
+		t.Error("000006 down 迁移缺少 DROP TABLE IF EXISTS search_term_buckets")
 	}
 }

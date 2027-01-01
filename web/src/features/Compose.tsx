@@ -9,7 +9,7 @@ import {
 import { request, StaleSessionError, unknownResult } from '../api/http'
 import type { Post } from '../api/types'
 import { useAuth } from '../auth/AuthProvider'
-import { session } from '../auth/session'
+import { session, sessionKey } from '../auth/session'
 import { queryClient } from '../app/queryClient'
 import { Dialog, Failure } from '../components/ui/UI'
 import { useFeedback } from '../app/Feedback'
@@ -101,6 +101,12 @@ function ComposeSession() {
       void queryClient.invalidateQueries({
         queryKey: ['user-posts', post.author.id],
         exact: true,
+      })
+      void queryClient.invalidateQueries({
+        queryKey: sessionKey(captured.epoch, 'discover'),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: sessionKey(captured.epoch, 'search'),
       })
       clear()
       imageDrafts.clear()

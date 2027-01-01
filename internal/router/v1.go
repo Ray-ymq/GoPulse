@@ -6,6 +6,7 @@ import (
 	"gopulse/internal/auth"
 	"gopulse/internal/middleware"
 	"gopulse/internal/modules/account"
+	"gopulse/internal/modules/discover"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/follow"
 	"gopulse/internal/modules/hot"
@@ -14,6 +15,7 @@ import (
 	"gopulse/internal/modules/notification"
 	"gopulse/internal/modules/post"
 	"gopulse/internal/modules/relation"
+	"gopulse/internal/modules/search"
 	"gopulse/internal/modules/user"
 )
 
@@ -215,6 +217,73 @@ func registerV1(v1 *gin.RouterGroup, deps Deps) {
 		Logger:             deps.Logger,
 	}))
 	v1.GET("/hot", optionalAuth, hotHandler.List)
+
+	// 搜索与发现接口公开读取；搜索先按 IP 限流，再进入可选鉴权。
+	searchRepo := search.NewRepository(deps.DB)
+	searchCache := search.NewCache(deps.Redis, cfg.Search.Hot.RankTTL, cfg.Search.Hot.Materialize.LockTTL)
+	searchCache.SetLogger(deps.Logger)
+	searchBuilder := search.NewBuilder(search.BuilderOptions{
+		Store:  searchRepo,
+		Cache:  searchCache,
+		Window: cfg.Search.Hot.Window,
+		Logger: deps.Logger,
+	})
+	searchHandler := search.NewHandler(search.NewService(search.Options{
+		Repo:               searchRepo,
+		Cache:              searchCache,
+		HotCache:           searchCache,
+		Builder:            searchBuilder,
+		Page:               cfg.Search.Page,
+		HotPage:            cfg.Search.Hot.Page,
+		ReadTimeout:        cfg.Search.ReadTimeout,
+		HotReadTimeout:     cfg.Search.Hot.Read.Timeout,
+		MaterializeTimeout: cfg.Search.Hot.Materialize.Timeout,
+		HotWindow:          cfg.Search.Hot.Window,
+		TermDedupeTTL:      cfg.Search.TermDedupeTTL,
+		Logger:             deps.Logger,
+	}))
+	searchLimiter := auth.NewRateLimiter(deps.Redis, cfg.Search.RateLimit.Window)
+	searchGroup := v1.Group("/search")
+	searchGroup.GET("/posts",
+		middleware.IPRateLimit(searchLimiter, auth.SearchIPKey, cfg.Search.RateLimit.IPLimit),
+		optionalAuth,
+		searchHandler.SearchPosts,
+	)
+	searchGroup.GET("/users",
+		middleware.IPRateLimit(searchLimiter, auth.SearchIPKey, cfg.Search.RateLimit.IPLimit),
+		optionalAuth,
+		searchHandler.SearchUsers,
+	)
+	searchGroup.GET("/hot", searchHandler.HotTerms)
+
+	discoverRepo := discover.NewRepository(deps.DB, discover.ScoreConfig{
+		LikeWeight:     cfg.Hot.Score.LikeWeight,
+		CommentWeight:  cfg.Hot.Score.CommentWeight,
+		CollectWeight:  cfg.Hot.Score.CollectWeight,
+		SmoothingHours: cfg.Hot.Score.SmoothingHours,
+		Exponent:       cfg.Hot.Score.Exponent,
+	})
+	discoverCache := discover.NewCache(deps.Redis, cfg.Discover.RankTTL, cfg.Discover.Materialize.LockTTL)
+	discoverCache.SetLogger(deps.Logger)
+	discoverBuilder := discover.NewBuilder(discover.BuilderOptions{
+		Store:        discoverRepo,
+		Cache:        discoverCache,
+		Window:       cfg.Discover.Window,
+		MaxPerAuthor: cfg.Discover.MaxPerAuthor,
+		Logger:       deps.Logger,
+	})
+	discoverHandler := discover.NewHandler(discover.NewService(discover.Options{
+		Repo:               discoverRepo,
+		Cache:              discoverCache,
+		Builder:            discoverBuilder,
+		Page:               cfg.Discover.Page,
+		ReadTimeout:        cfg.Discover.Read.Timeout,
+		MaterializeTimeout: cfg.Discover.Materialize.Timeout,
+		Window:             cfg.Discover.Window,
+		MaxPerAuthor:       cfg.Discover.MaxPerAuthor,
+		Logger:             deps.Logger,
+	}))
+	v1.GET("/discover", optionalAuth, discoverHandler.List)
 
 	// 通知接口全部要求 JWT + session + 账号状态校验；接收者 ID 只来自鉴权上下文。
 	notificationHandler := notification.NewHandler(notification.NewService(notification.Options{
