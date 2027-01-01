@@ -62,6 +62,9 @@ func newHandlerEngine(t *testing.T, store Store, actorID int64, bodyLimit int64)
 	v1.DELETE("/posts/:postId/collect", authMW, handler.Uncollect)
 	v1.POST("/posts/:postId/comments", middleware.BodyLimit(bodyLimit), authMW, handler.CreateComment)
 	v1.GET("/posts/:postId/comments", handler.ListComments)
+	v1.GET("/posts/:postId/comments/:commentId/replies", handler.ListReplies)
+	v1.PUT("/comments/:commentId/like", authMW, handler.LikeComment)
+	v1.DELETE("/comments/:commentId/like", authMW, handler.UnlikeComment)
 	v1.GET("/posts/:postId/interaction", authMW, handler.State)
 	v1.GET("/users/me/likes", authMW, handler.LikedPosts)
 	v1.GET("/users/me/collects", authMW, handler.CollectedPosts)
@@ -106,6 +109,8 @@ func TestWriteRoutesRequireIdentity(t *testing.T) {
 		{http.MethodPut, "/api/v1/posts/100/collect", ""},
 		{http.MethodDelete, "/api/v1/posts/100/collect", ""},
 		{http.MethodPost, "/api/v1/posts/100/comments", `{"content":"hi"}`},
+		{http.MethodPut, "/api/v1/comments/1/like", ""},
+		{http.MethodDelete, "/api/v1/comments/1/like", ""},
 		{http.MethodGet, "/api/v1/posts/100/interaction", ""},
 		{http.MethodGet, "/api/v1/users/me/likes", ""},
 		{http.MethodGet, "/api/v1/users/me/collects", ""},
@@ -325,6 +330,228 @@ func TestInteractionStateResponse(t *testing.T) {
 	// 互动状态不返回计数，避免与详情、列表两处数据口径。
 	if _, ok := data["like_count"]; ok {
 		t.Error("互动状态不应返回计数")
+	}
+}
+
+func TestCreateCommentHandlerRejectsInvalidParentID(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.addPost(100, 8)
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	for _, body := range []string{
+		`{"content":"hi","parent_id":123}`,
+		`{"content":"hi","parent_id":""}`,
+		`{"content":"hi","parent_id":"0"}`,
+		`{"content":"hi","parent_id":"01"}`,
+		`{"content":"hi","parent_id":"-1"}`,
+		`{"content":"hi","parent_id":"abc"}`,
+		`{"content":"hi","parent_id":" 1"}`,
+	} {
+		recorder, env := doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", body)
+		if recorder.Code != http.StatusBadRequest || env.Code != 40001 {
+			t.Errorf("body=%s 状态码 = %d, code = %d, want 400/40001", body, recorder.Code, env.Code)
+		}
+	}
+	if store.commentCalls != 0 {
+		t.Error("非法 parent_id 不应写入评论")
+	}
+	// parent_id 为 null 等价于一级评论。
+	recorder, _ := doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", `{"content":"hi","parent_id":null}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("parent_id=null 应成功，状态码 = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestCreateReplyResponseIncludesRootAndReplyToUser(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.authors[8] = authorFor(8)
+	store.addPost(100, 8)
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", `{"content":"楼层"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("创建一级评论失败: %s", recorder.Body.String())
+	}
+	var rootData struct {
+		Comment struct {
+			ID string `json:"id"`
+		} `json:"comment"`
+		Root *struct {
+			ID string `json:"id"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(env.Data, &rootData); err != nil {
+		t.Fatal(err)
+	}
+	if rootData.Root != nil {
+		t.Errorf("一级评论 root 应为 null: %s", env.Data)
+	}
+	parentID := rootData.Comment.ID
+	recorder, env = doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments",
+		`{"content":"回复","parent_id":"`+parentID+`"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("创建回复失败: %s", recorder.Body.String())
+	}
+	var data struct {
+		Comment struct {
+			RootID      *string `json:"root_id"`
+			ParentID    *string `json:"parent_id"`
+			ReplyToUser *struct {
+				ID string `json:"id"`
+			} `json:"reply_to_user"`
+			ReplyCount int  `json:"reply_count"`
+			LikeCount  int  `json:"like_count"`
+			Liked      bool `json:"liked"`
+			Relation   any  `json:"relation"`
+		} `json:"comment"`
+		CommentCount int64 `json:"comment_count"`
+		Root         *struct {
+			ID         string `json:"id"`
+			ReplyCount int64  `json:"reply_count"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Root == nil || data.Root.ID != parentID || data.Root.ReplyCount != 1 {
+		t.Errorf("root = %+v", data.Root)
+	}
+	if data.Comment.RootID == nil || *data.Comment.RootID != parentID ||
+		data.Comment.ParentID == nil || *data.Comment.ParentID != parentID {
+		t.Errorf("reply root/parent 缺失: %s", env.Data)
+	}
+	if data.Comment.ReplyToUser == nil || data.Comment.ReplyToUser.ID != "7" {
+		t.Errorf("reply_to_user 缺失: %s", env.Data)
+	}
+	if data.Comment.ReplyCount != 0 || data.Comment.LikeCount != 0 || data.Comment.Liked || data.Comment.Relation != nil {
+		t.Errorf("reply 默认字段不符: %s", env.Data)
+	}
+}
+
+func TestCommentLikeRoutes(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.authors[8] = authorFor(8)
+	store.addPost(100, 8)
+	store.comments = append(store.comments, Comment{
+		ID: 50, PostID: 100, AuthorID: 8, Content: "评论", Status: StatusNormal,
+	})
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodPut, "/api/v1/comments/50/like", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("点赞评论失败: %s", recorder.Body.String())
+	}
+	var data struct {
+		Liked     bool  `json:"liked"`
+		LikeCount int64 `json:"like_count"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if !data.Liked || data.LikeCount != 1 {
+		t.Errorf("like data = %+v", data)
+	}
+	// 重复点赞幂等。
+	recorder, env = doJSON(t, engine, http.MethodPut, "/api/v1/comments/50/like", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("重复点赞失败: %d", recorder.Code)
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil || !data.Liked || data.LikeCount != 1 {
+		t.Errorf("重复点赞 data = %+v err=%v", data, err)
+	}
+	recorder, env = doJSON(t, engine, http.MethodDelete, "/api/v1/comments/50/like", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("取消点赞失败: %d", recorder.Code)
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil || data.Liked || data.LikeCount != 0 {
+		t.Errorf("取消点赞 data = %+v err=%v", data, err)
+	}
+}
+
+func TestCommentRoutesMapAuthErrors(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.authors[8] = authorFor(8)
+	store.addPost(100, 8)
+	store.commentErr = ErrAccountUnauthorized
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", `{"content":"hi"}`)
+	if recorder.Code != http.StatusUnauthorized || env.Code != 40101 {
+		t.Fatalf("未授权 = %d/%d, want 401/40101", recorder.Code, env.Code)
+	}
+	store.commentErr = ErrAccountForbidden
+	recorder, env = doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", `{"content":"hi"}`)
+	if recorder.Code != http.StatusForbidden || env.Code != 40301 {
+		t.Fatalf("禁用 = %d/%d, want 403/40301", recorder.Code, env.Code)
+	}
+	store.commentErr = nil
+	store.comments = append(store.comments, Comment{ID: 50, PostID: 100, AuthorID: 8, Status: StatusNormal})
+	store.commentTargetErr = ErrCommentNotFound
+	recorder, env = doJSON(t, engine, http.MethodPut, "/api/v1/comments/50/like", "")
+	if recorder.Code != http.StatusNotFound || env.Code != 40401 || !strings.Contains(env.Message, "评论不存在") {
+		t.Fatalf("点赞不存在 = %d/%d %q", recorder.Code, env.Code, env.Message)
+	}
+	store.commentTargetErr = nil
+	store.likeCommentErr = ErrAccountForbidden
+	recorder, env = doJSON(t, engine, http.MethodPut, "/api/v1/comments/50/like", "")
+	if recorder.Code != http.StatusForbidden || env.Code != 40301 {
+		t.Fatalf("点赞禁用 = %d/%d, want 403/40301", recorder.Code, env.Code)
+	}
+}
+
+func TestCreateReplyMapsCommitUncertainTo503(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.authors[8] = authorFor(8)
+	store.addPost(100, 8)
+	store.comments = append(store.comments, Comment{ID: 50, PostID: 100, AuthorID: 8, Status: StatusNormal})
+	store.commentErr = ErrCommitUncertain
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodPost, "/api/v1/posts/100/comments", `{"content":"hi","parent_id":"50"}`)
+	if recorder.Code != http.StatusServiceUnavailable || env.Code != 50301 {
+		t.Fatalf("状态码 = %d, code = %d, want 503/50301", recorder.Code, env.Code)
+	}
+	if !strings.Contains(env.Message, "回复可能已创建") {
+		t.Errorf("message = %q，应提示回复可能已创建", env.Message)
+	}
+}
+
+func TestListRepliesRoute(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = authorFor(7)
+	store.addPost(100, 8)
+	store.comments = append(store.comments,
+		Comment{ID: 50, PostID: 100, AuthorID: 7, Status: StatusNormal},
+		Comment{ID: 60, PostID: 100, RootID: 50, ParentID: 50, ReplyToUserID: 7, AuthorID: 7, Status: StatusNormal},
+	)
+	engine := newHandlerEngine(t, store, 0, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodGet, "/api/v1/posts/100/comments/50/replies", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("状态码 = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	var page struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(env.Data, &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != "60" {
+		t.Fatalf("page = %+v err=%v", page, err)
+	}
+	recorder, env = doJSON(t, engine, http.MethodGet, "/api/v1/posts/100/comments/404/replies", "")
+	if recorder.Code != http.StatusNotFound || env.Code != 40401 || !strings.Contains(env.Message, "评论不存在") {
+		t.Fatalf("楼层不存在 = %d/%d %q", recorder.Code, env.Code, env.Message)
+	}
+	for _, id := range []string{"0", "01", "-1", "abc"} {
+		recorder, _ := doJSON(t, engine, http.MethodGet, "/api/v1/posts/100/comments/"+id+"/replies", "")
+		if recorder.Code != http.StatusBadRequest {
+			t.Errorf("commentId=%q 状态码 = %d, want 400", id, recorder.Code)
+		}
 	}
 }
 

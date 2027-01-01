@@ -31,7 +31,7 @@ export function clearDrafts() {
     /* 存储可能不可用。 */
   }
 }
-export function useDraft(name: string) {
+export function useDraft(name: string, { persist = false } = {}) {
   const auth = useAuth()
   const [initial] = useState(() => {
     const saved = read()[name]
@@ -41,6 +41,22 @@ export function useDraft(name: string) {
     [uncertain, setUncertain] = useState(initial?.uncertain ?? false),
     [busy, setBusy] = useState(false)
   const submitting = useRef(false)
+  useEffect(() => {
+    if (!persist || !auth.user || !session.owns(auth.snapshot)) return
+    try {
+      const drafts = read()
+      if (content || uncertain || busy)
+        drafts[name] = {
+          userId: auth.user.id,
+          content,
+          uncertain: uncertain || busy,
+        }
+      else delete drafts[name]
+      sessionStorage.setItem(draftKey, JSON.stringify(drafts))
+    } catch {
+      /* 存储可能不可用。 */
+    }
+  }, [persist, name, auth.user, auth.snapshot, content, uncertain, busy])
   useEffect(() => {
     if (!auth.user) return
     const captured = session.get(),

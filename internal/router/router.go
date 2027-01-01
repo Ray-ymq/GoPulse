@@ -14,20 +14,25 @@ import (
 	"gopulse/internal/config"
 	"gopulse/internal/health"
 	"gopulse/internal/middleware"
+	"gopulse/internal/modules/account"
+	"gopulse/internal/modules/media"
 	"gopulse/internal/response"
 )
 
 // Deps 是路由层可用的依赖集合，后续业务模块从 here 取用。
 type Deps struct {
-	Config   *config.Config
-	Logger   *zap.Logger
-	Health   *health.Checker
-	IDs      *snowflake.Node
-	DB       *sql.DB
-	Redis    *redis.Client
-	Signer   *auth.Signer
-	Sessions *auth.SessionStore
-	Limiter  *auth.RateLimiter
+	Config       *config.Config
+	Logger       *zap.Logger
+	Health       *health.Checker
+	IDs          *snowflake.Node
+	DB           *sql.DB
+	Redis        *redis.Client
+	Signer       *auth.Signer
+	Sessions     *auth.SessionStore
+	Limiter      *auth.RateLimiter
+	MediaLimiter *auth.RateLimiter
+	Account      *account.Service
+	Media        *media.Service
 }
 
 // New 创建并配置 Gin 引擎。

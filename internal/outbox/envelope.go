@@ -206,6 +206,52 @@ func DecodeCommentCreated(payload json.RawMessage) (CommentCreated, error) {
 	return p, nil
 }
 
+// DecodeCommentReplyCreated 解码并校验 comment_reply_created 的 payload。
+func DecodeCommentReplyCreated(payload json.RawMessage) (CommentReplyCreated, error) {
+	var p CommentReplyCreated
+	if err := decodePayload(payload, &p); err != nil {
+		return CommentReplyCreated{}, fmt.Errorf("解码 comment_reply_created payload: %w", err)
+	}
+	for field, raw := range map[string]string{
+		"post_id":     p.PostID,
+		"comment_id":  p.CommentID,
+		"root_id":     p.RootID,
+		"parent_id":   p.ParentID,
+		"actor_id":    p.ActorID,
+		"receiver_id": p.ReceiverID,
+	} {
+		if _, err := ParseID(raw); err != nil {
+			return CommentReplyCreated{}, fmt.Errorf("payload %s 非法: %w", field, err)
+		}
+	}
+	return p, nil
+}
+
+// DecodeCommentLikeCreated 解码并校验 comment_like_created 的 payload。
+// root_id 在一级评论时为 "0"，其余字段必须为正整数 ID。
+func DecodeCommentLikeCreated(payload json.RawMessage) (CommentLikeCreated, error) {
+	var p CommentLikeCreated
+	if err := decodePayload(payload, &p); err != nil {
+		return CommentLikeCreated{}, fmt.Errorf("解码 comment_like_created payload: %w", err)
+	}
+	for field, raw := range map[string]string{
+		"post_id":     p.PostID,
+		"comment_id":  p.CommentID,
+		"actor_id":    p.ActorID,
+		"receiver_id": p.ReceiverID,
+	} {
+		if _, err := ParseID(raw); err != nil {
+			return CommentLikeCreated{}, fmt.Errorf("payload %s 非法: %w", field, err)
+		}
+	}
+	if p.RootID != "0" {
+		if _, err := ParseID(p.RootID); err != nil {
+			return CommentLikeCreated{}, fmt.Errorf("payload root_id 非法: %w", err)
+		}
+	}
+	return p, nil
+}
+
 // decodePayload 把 payload 解码到一个 JSON 对象，拒绝未知字段与尾随内容。
 func decodePayload(payload json.RawMessage, dst any) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -239,10 +285,11 @@ func ParseID(raw string) (int64, error) {
 
 // Mandatory 决定该类型事件发布时是否要求 broker 在无法路由时退回。
 //
-// 四类业务事件都有消费队列，无路由说明拓扑缺失，必须退回并保持待发送。
+// 六类业务事件都有消费队列，无路由说明拓扑缺失，必须退回并保持待发送。
 func (t Type) Mandatory() bool {
 	switch t {
-	case TypePostCreated, TypeFollowCreated, TypeLikeCreated, TypeCommentCreated:
+	case TypePostCreated, TypeFollowCreated, TypeLikeCreated, TypeCommentCreated,
+		TypeCommentReplyCreated, TypeCommentLikeCreated:
 		return true
 	default:
 		return false

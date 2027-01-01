@@ -201,3 +201,58 @@ func TestRepositoryUpdateProfile(t *testing.T) {
 		t.Fatalf("提交原值应成功: %v", err)
 	}
 }
+
+func TestRepositoryFindPublicByID(t *testing.T) {
+	db := openTestDB(t)
+	repo, u := newTestUser(t, db)
+	otherRepo, other := newTestUser(t, db)
+	ctx := context.Background()
+
+	if err := repo.Create(ctx, u, "hash"); err != nil {
+		t.Fatalf("写入账号失败: %v", err)
+	}
+	if err := otherRepo.Create(ctx, other, "hash"); err != nil {
+		t.Fatalf("写入另一个账号失败: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	postID := now.UnixNano()
+	deletedID := postID + 1
+	followID := postID + 2
+	followBackID := postID + 3
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM posts WHERE id IN (?, ?)", postID, deletedID)
+		_, _ = db.Exec("DELETE FROM follows WHERE id IN (?, ?)", followID, followBackID)
+	})
+
+	// 一条可见帖子与一条已删除帖子；帖子计数只包含可见帖子。
+	if _, err := db.Exec(`
+		INSERT INTO posts (id, user_id, content, status, created_at, updated_at)
+		VALUES (?, ?, '公开主页测试', 0, ?, ?), (?, ?, '已删除', 1, ?, ?)`,
+		postID, u.ID, now, now, deletedID, u.ID, now, now,
+	); err != nil {
+		t.Fatalf("写入测试帖子失败: %v", err)
+	}
+	// u 关注 other，other 回关 u：关注数与粉丝数各为 1。
+	if _, err := db.Exec(`
+		INSERT INTO follows (id, follower_id, followee_id, created_at)
+		VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
+		followID, u.ID, other.ID, now, followBackID, other.ID, u.ID, now,
+	); err != nil {
+		t.Fatalf("写入测试关注失败: %v", err)
+	}
+
+	p, err := repo.FindPublicByID(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("查询公开资料失败: %v", err)
+	}
+	if p.Username != u.Username || p.Nickname != u.Nickname {
+		t.Errorf("公开资料与写入不一致: %+v", p)
+	}
+	if p.PostCount != 1 || p.FollowingCount != 1 || p.FollowerCount != 1 {
+		t.Errorf("统计 = %d/%d/%d, want 1/1/1", p.PostCount, p.FollowingCount, p.FollowerCount)
+	}
+	if _, err := repo.FindPublicByID(ctx, -1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("不存在的账号应返回 ErrNotFound，实际为 %v", err)
+	}
+}

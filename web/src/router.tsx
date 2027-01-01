@@ -4,7 +4,6 @@ import {
   createBrowserRouter,
   Navigate,
   Outlet,
-  ScrollRestoration,
   useLocation,
 } from 'react-router-dom'
 import { AppLayout } from './layouts/AppLayout'
@@ -12,14 +11,24 @@ import CommunityLayout from './components/layout/CommunityLayout'
 import { RequireAuth } from './auth/RequireAuth'
 import { useAuth } from './auth/AuthProvider'
 import { Skeleton } from './components/ui/UI'
-import { cx } from './styles/classes'
 import { RouteError } from './app/ErrorBoundary'
 const AuthPage = lazy(() => import('./pages/AuthPage'))
 const FeedPage = lazy(() => import('./pages/FeedPage'))
+const DiscoverPage = lazy(() => import('./pages/DiscoverPage'))
 const HotPage = lazy(() => import('./pages/HotPage'))
 const PostPage = lazy(() => import('./pages/PostPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+const UserPage = lazy(() => import('./pages/UserPage'))
+const LikesPage = lazy(() => import('./pages/LikesPage'))
+const CollectsPage = lazy(() => import('./pages/CollectsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const RelationsPage = lazy(() => import('./pages/RelationsPage'))
+const CodeLoginPage = lazy(() => import('./pages/CodeLoginPage'))
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
+const LoginQrPage = lazy(() => import('./pages/LoginQrPage'))
+const OAuthCallbackPage = lazy(() => import('./pages/OAuthCallbackPage'))
+const QrConfirmPage = lazy(() => import('./pages/QrConfirmPage'))
+const SecurityPage = lazy(() => import('./pages/SecurityPage'))
 const HomePage = lazy(() =>
   import('./pages/HomePage').then((module) => ({ default: module.HomePage })),
 )
@@ -37,18 +46,28 @@ function Root() {
     const titles: Record<string, string> = {
       '/login': '登录',
       '/register': '注册',
+      '/login/code': '验证码登录',
+      '/login/qr': '扫码登录',
+      '/forgot-password': '找回密码',
+      '/auth/oauth/callback': '第三方登录',
+      '/qr-login': '确认扫码登录',
+      '/settings/security': '账号安全',
       '/feed': '关注',
+      '/discover': '发现',
       '/hot': '热榜',
       '/notifications': '通知',
+      '/relations': '好友与关系',
+      '/me/likes': '我赞过',
+      '/me/collects': '我收藏',
       '/settings/profile': '资料',
       '/status': '服务状态',
       '/about': '关于',
     }
-    document.title = `${titles[location.pathname] ?? (location.pathname.startsWith('/posts/') ? '帖子详情' : '页面不存在')} · GoPulse`
+    document.title = `${titles[location.pathname] ?? (location.pathname.startsWith('/posts/') ? '帖子详情' : location.pathname.startsWith('/users/') ? '用户主页' : '页面不存在')} · GoPulse`
     let focused = false
     const focusHeading = () => {
       const heading = document.querySelector<HTMLElement>(
-        `main h1, .${cx('gp-auth-form')} h1`,
+        'main h1, .auth-panel .auth-title',
       )
       if (heading && !focused) {
         heading.tabIndex = -1
@@ -64,10 +83,17 @@ function Root() {
   }, [location.pathname])
   return (
     <>
-      <Suspense fallback={<Skeleton />}>
+      <Suspense
+        fallback={
+          <div className="ui-root">
+            <div className="page-wrap">
+              <Skeleton />
+            </div>
+          </div>
+        }
+      >
         <Outlet />
       </Suspense>
-      <ScrollRestoration />
     </>
   )
 }
@@ -86,19 +112,30 @@ export const router = createBrowserRouter([
     children: [
       { path: 'login', element: <AuthPage /> },
       { path: 'register', element: <AuthPage /> },
+      { path: 'login/code', element: <CodeLoginPage /> },
+      { path: 'login/qr', element: <LoginQrPage /> },
+      { path: 'forgot-password', element: <ForgotPasswordPage /> },
+      { path: 'auth/oauth/callback', element: <OAuthCallbackPage /> },
+      { path: 'qr-login', element: <QrConfirmPage /> },
       {
         element: <CommunityLayout />,
         errorElement: <RouteError />,
         children: [
           { index: true, element: <Index /> },
           { path: 'hot', element: <HotPage /> },
+          { path: 'discover', element: <DiscoverPage /> },
           { path: 'posts/:postId', element: <PostPage /> },
+          { path: 'users/:userId', element: <UserPage /> },
           {
             element: <RequireAuth />,
             children: [
               { path: 'feed', element: <FeedPage /> },
+              { path: 'me/likes', element: <LikesPage /> },
+              { path: 'me/collects', element: <CollectsPage /> },
               { path: 'settings/profile', element: <ProfilePage /> },
+              { path: 'settings/security', element: <SecurityPage /> },
               { path: 'notifications', element: <NotificationsPage /> },
+              { path: 'relations', element: <RelationsPage /> },
             ],
           },
           { path: '*', element: <NotFoundPage /> },

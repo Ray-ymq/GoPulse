@@ -50,6 +50,8 @@ func newHandlerEngine(t *testing.T, store Store, actorID int64, bodyLimit int64)
 	v1 := engine.Group("/api/v1")
 	// 与 router/v1.go 保持同一中间件顺序：请求体上限在鉴权之前。
 	v1.POST("/posts", middleware.BodyLimit(bodyLimit), handler.Create)
+	v1.PATCH("/posts/:postId", middleware.BodyLimit(bodyLimit), handler.Update)
+	v1.DELETE("/posts/:postId", handler.Delete)
 	v1.GET("/posts", handler.List)
 	v1.GET("/posts/:postId", handler.Get)
 	v1.GET("/users/:userId/posts", handler.ListByAuthor)
@@ -210,6 +212,79 @@ func TestCreatePostMapsStoreFailureTo503(t *testing.T) {
 	recorder, env := doJSON(t, engine, http.MethodPost, "/api/v1/posts", `{"content":"hi"}`)
 	if recorder.Code != http.StatusServiceUnavailable || env.Code != 50301 {
 		t.Fatalf("状态码 = %d, code = %d, want 503/50301", recorder.Code, env.Code)
+	}
+}
+
+func TestUpdatePostRequiresIdentityAndValidBody(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = Author{ID: 7, Username: "alice"}
+	store.addPost(100, 7)
+
+	engine := newHandlerEngine(t, store, 0, testBodyLimit)
+	recorder, env := doJSON(t, engine, http.MethodPatch, "/api/v1/posts/100", `{"content":"hi"}`)
+	if recorder.Code != http.StatusUnauthorized || env.Code != 40101 {
+		t.Fatalf("未登录编辑状态码 = %d, code = %d", recorder.Code, env.Code)
+	}
+
+	engine = newHandlerEngine(t, store, 7, testBodyLimit)
+	for _, body := range []string{`{}`, `{"content":null}`, `{"image_ids":null}`} {
+		recorder, env = doJSON(t, engine, http.MethodPatch, "/api/v1/posts/100", body)
+		if recorder.Code != http.StatusBadRequest || env.Code != 40001 {
+			t.Errorf("body=%s 状态码 = %d, code = %d，应拒绝", body, recorder.Code, env.Code)
+		}
+	}
+}
+
+func TestUpdatePostRejectsOversizedBodyBeforeAuth(t *testing.T) {
+	store := newFakeStore()
+	engine := newHandlerEngine(t, store, 0, testBodyLimit)
+	body := `{"content":"` + strings.Repeat("a", testBodyLimit) + `"}`
+	recorder, env := doJSON(t, engine, http.MethodPatch, "/api/v1/posts/100", body)
+	if recorder.Code != http.StatusRequestEntityTooLarge || env.Code != 41301 {
+		t.Fatalf("状态码 = %d, code = %d, want 413/41301", recorder.Code, env.Code)
+	}
+}
+
+func TestUpdateAndDeletePostOwnership(t *testing.T) {
+	store := newFakeStore()
+	store.authors[7] = Author{ID: 7, Username: "alice"}
+	store.addPost(100, 7)
+	store.addPost(101, 8)
+	engine := newHandlerEngine(t, store, 7, testBodyLimit)
+
+	recorder, env := doJSON(t, engine, http.MethodPatch, "/api/v1/posts/101", `{"content":"hi"}`)
+	if recorder.Code != http.StatusForbidden || env.Code != 40301 {
+		t.Fatalf("非作者编辑状态码 = %d, code = %d", recorder.Code, env.Code)
+	}
+	recorder, env = doJSON(t, engine, http.MethodPatch, "/api/v1/posts/100", `{"content":"  hi  "}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("编辑失败: %d %s", recorder.Code, recorder.Body.String())
+	}
+	var data map[string]any
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["content"] != "hi" || data["edited_at"] == nil {
+		t.Errorf("编辑响应 = %v", data)
+	}
+	if images, ok := data["images"].([]any); !ok || len(images) != 0 {
+		t.Errorf("images = %v, want []", data["images"])
+	}
+
+	recorder, env = doJSON(t, engine, http.MethodDelete, "/api/v1/posts/101", "")
+	if recorder.Code != http.StatusForbidden || env.Code != 40301 {
+		t.Fatalf("非作者删除状态码 = %d, code = %d", recorder.Code, env.Code)
+	}
+	recorder, env = doJSON(t, engine, http.MethodDelete, "/api/v1/posts/100", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("删除失败: %d %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(string(env.Data), `"deleted":true`) {
+		t.Errorf("删除响应 = %s", env.Data)
+	}
+	recorder, env = doJSON(t, engine, http.MethodDelete, "/api/v1/posts/100", "")
+	if recorder.Code != http.StatusNotFound || env.Code != 40401 {
+		t.Fatalf("重复删除状态码 = %d, code = %d", recorder.Code, env.Code)
 	}
 }
 

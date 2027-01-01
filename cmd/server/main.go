@@ -24,9 +24,13 @@ import (
 	"gopulse/internal/infra/rabbitmq"
 	"gopulse/internal/infra/redis"
 	ids "gopulse/internal/infra/snowflake"
+	"gopulse/internal/modules/account"
+	"gopulse/internal/modules/discover"
 	"gopulse/internal/modules/feed"
 	"gopulse/internal/modules/hot"
+	"gopulse/internal/modules/media"
 	"gopulse/internal/modules/notification"
+	"gopulse/internal/modules/search"
 	"gopulse/internal/outbox"
 	"gopulse/internal/relay"
 	"gopulse/internal/router"
@@ -104,9 +108,51 @@ func run() error {
 		return err
 	}
 
+	mediaStore := media.NewFSStore(cfg.Media.Root)
+	if err := mediaStore.Ensure(); err != nil {
+		return fmt.Errorf("初始化媒体存储: %w", err)
+	}
+	mediaService := media.NewService(media.Options{
+		Repo:      media.NewRepository(db),
+		Store:     mediaStore,
+		Processor: media.NewProcessor(cfg.Media),
+		IDs:       node,
+		Config:    cfg.Media,
+	})
+	mediaWorker := media.NewCleanupWorker(db, mediaStore, cfg.Media, log)
+	release.add("媒体目录扫描", func(time.Time) error { return mediaWorker.Close() })
+	mediaLimiter := auth.NewRateLimiter(cache, cfg.Media.Upload.Window)
+
 	signer := auth.NewSigner(cfg.Auth)
 	sessions := auth.NewSessionStore(cache)
 	limiter := auth.NewRateLimiter(cache, cfg.Auth.RateLimit.Window)
+	accountRepo := account.NewRepository(db)
+	accountService, err := account.NewService(account.Options{
+		Repo:     accountRepo,
+		IDs:      node,
+		Signer:   signer,
+		Sessions: sessions,
+		Limiter:  limiter,
+		Config:   cfg,
+		Redis:    cache,
+	})
+	if err != nil {
+		return fmt.Errorf("创建账号扩展服务: %w", err)
+	}
+	var emailWorker *account.EmailWorker
+	if cfg.Auth.Email.Enabled {
+		codes, err := account.NewCodeManager(cache, []byte(cfg.Auth.Email.Secret),
+			cfg.Auth.Email.CodeTTL, cfg.Auth.Email.ResendInterval, 5)
+		if err != nil {
+			return fmt.Errorf("创建验证码组件: %w", err)
+		}
+		emailWorker, err = account.NewEmailWorker(accountRepo, account.NewSMTPMailer(cfg.Auth.Email.SMTP),
+			codes, cfg.Auth.Email, log)
+		if err != nil {
+			return fmt.Errorf("创建邮件任务 worker: %w", err)
+		}
+	}
+	deletionWorker := account.NewDeletionWorker(db, cfg.Account.Deletion, log)
 
 	checker := health.NewChecker(cfg.Health.Timeout,
 		mysql.NewProber(db),
@@ -177,16 +223,63 @@ func run() error {
 		Logger:   log,
 	})
 
-	engine, err := router.New(router.Deps{
-		Config:   cfg,
+	searchRepo := search.NewRepository(db)
+	searchCache := search.NewCache(cache, cfg.Search.Hot.RankTTL, cfg.Search.Hot.Materialize.LockTTL)
+	searchCache.SetLogger(log)
+	searchBuilder := search.NewBuilder(search.BuilderOptions{
+		Store:  searchRepo,
+		Cache:  searchCache,
+		Window: cfg.Search.Hot.Window,
+		Logger: log,
+	})
+	searchWorker := search.NewWorker(search.WorkerOptions{
+		Builder:        searchBuilder,
+		Cache:          searchCache,
+		Cleaner:        searchRepo,
+		Interval:       cfg.Search.Hot.Materialize.Interval,
+		Timeout:        cfg.Search.Hot.Materialize.Timeout,
+		Retention:      cfg.Search.Hot.Retention,
+		CleanupTimeout: cfg.Search.Hot.Materialize.Timeout,
+		Logger:         log,
+	})
+
+	discoverRepo := discover.NewRepository(db, discover.ScoreConfig{
+		LikeWeight:     cfg.Hot.Score.LikeWeight,
+		CommentWeight:  cfg.Hot.Score.CommentWeight,
+		CollectWeight:  cfg.Hot.Score.CollectWeight,
+		SmoothingHours: cfg.Hot.Score.SmoothingHours,
+		Exponent:       cfg.Hot.Score.Exponent,
+	})
+	discoverCache := discover.NewCache(cache, cfg.Discover.RankTTL, cfg.Discover.Materialize.LockTTL)
+	discoverCache.SetLogger(log)
+	discoverBuilder := discover.NewBuilder(discover.BuilderOptions{
+		Store:        discoverRepo,
+		Cache:        discoverCache,
+		Window:       cfg.Discover.Window,
+		MaxPerAuthor: cfg.Discover.MaxPerAuthor,
+		Logger:       log,
+	})
+	discoverWorker := discover.NewWorker(discover.WorkerOptions{
+		Builder:  discoverBuilder,
+		Cache:    discoverCache,
+		Interval: cfg.Discover.Materialize.Interval,
+		Timeout:  cfg.Discover.Materialize.Timeout,
 		Logger:   log,
-		Health:   checker,
-		IDs:      node,
-		DB:       db,
-		Redis:    cache,
-		Signer:   signer,
-		Sessions: sessions,
-		Limiter:  limiter,
+	})
+
+	engine, err := router.New(router.Deps{
+		Config:       cfg,
+		Logger:       log,
+		Health:       checker,
+		IDs:          node,
+		DB:           db,
+		Redis:        cache,
+		Signer:       signer,
+		Sessions:     sessions,
+		Limiter:      limiter,
+		MediaLimiter: mediaLimiter,
+		Account:      accountService,
+		Media:        mediaService,
 	})
 	if err != nil {
 		return err
@@ -208,12 +301,20 @@ func run() error {
 	log.Info("HTTP 服务已启动", zap.String("addr", listener.Addr().String()))
 
 	// 拓扑声明成功后才启动 worker：relay 与消费者共用 worker ctx，退出时统一取消。
-	background.start(ctx,
+	tasks := []namedWorker{
 		namedWorker{name: "outbox-relay", run: relayWorker.Run},
 		namedWorker{name: "notification-consumer", run: consumer.Run},
 		namedWorker{name: "feed-consumer", run: feedConsumer.Run},
 		namedWorker{name: "hot-materializer", run: hotWorker.Run},
-	)
+		namedWorker{name: "hot-search-materializer", run: searchWorker.Run},
+		namedWorker{name: "discover-materializer", run: discoverWorker.Run},
+		namedWorker{name: "account-deletion", run: deletionWorker.Run},
+		namedWorker{name: "media-cleanup", run: mediaWorker.Run},
+	}
+	if emailWorker != nil {
+		tasks = append(tasks, namedWorker{name: "email-worker", run: emailWorker.Run})
+	}
+	background.start(ctx, tasks...)
 
 	serveErr := make(chan error, 1)
 	go func() {

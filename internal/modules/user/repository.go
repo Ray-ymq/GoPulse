@@ -8,13 +8,15 @@ import (
 	"strings"
 
 	driver "github.com/go-sql-driver/mysql"
+
+	"gopulse/internal/viewer"
 )
 
 // erDupEntry 是 MySQL 唯一索引冲突的错误号。
 const erDupEntry = 1062
 
 // userColumns 是查询账号资料时的固定列顺序。
-const userColumns = "id, username, nickname, avatar_url, bio, status, created_at, updated_at"
+const userColumns = "id, username, nickname, avatar_url, bio, status, auth_version, created_at, updated_at"
 
 // Repository 读写 users 表，全部使用参数化 SQL 并传递请求上下文。
 type Repository struct {
@@ -68,17 +70,60 @@ func (r *Repository) FindByID(ctx context.Context, userID int64) (*User, error) 
 	return &u, nil
 }
 
-// AccountStatus 只查询账号状态，供鉴权中间件使用。
-func (r *Repository) AccountStatus(ctx context.Context, userID int64) (Status, error) {
-	var status Status
-	err := r.db.QueryRowContext(ctx, "SELECT status FROM users WHERE id = ?", userID).Scan(&status)
+// publicProfileQuery 查询公开主页所需的账号资料与统计。
+// 帖子只统计未删除的行；关注与粉丝按关系表当前行计数。
+const publicProfileQuery = `
+	SELECT u.id, u.username, u.nickname, u.avatar_url, u.bio, u.status, u.created_at, u.updated_at,
+		(SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.status = 0),
+		(SELECT COUNT(*) FROM follows f WHERE f.follower_id = u.id),
+		(SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id)
+	FROM users u
+	WHERE u.id = ?
+	  AND NOT EXISTS (
+		SELECT 1 FROM user_blocks b
+		WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+		   OR (b.blocker_id = u.id AND b.blocked_id = ?)
+	  )`
+
+// FindPublicByID 查询公开主页的资料与统计。账号不存在、已注销或与当前浏览者存在拉黑关系时返回 ErrNotFound。
+func (r *Repository) FindPublicByID(ctx context.Context, userID int64) (*PublicProfile, error) {
+	var p PublicProfile
+	viewerID := viewer.ID(ctx)
+	err := r.db.QueryRowContext(ctx, publicProfileQuery, userID, viewerID, viewerID).Scan(
+		&p.ID, &p.Username, &p.Nickname, &p.AvatarURL, &p.Bio, &p.Status, &p.CreatedAt, &p.UpdatedAt,
+		&p.PostCount, &p.FollowingCount, &p.FollowerCount,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("查询账号状态: %w", err)
+		return nil, fmt.Errorf("读取公开用户资料: %w", err)
 	}
-	return status, nil
+	return &p, nil
+}
+
+// AccountState 查询账号状态与登录态版本，供鉴权中间件使用。
+func (r *Repository) AccountState(ctx context.Context, userID int64) (AccountState, error) {
+	var state AccountState
+	err := r.db.QueryRowContext(ctx,
+		"SELECT status, auth_version FROM users WHERE id = ?", userID,
+	).Scan(&state.Status, &state.AuthVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccountState{}, ErrNotFound
+	}
+	if err != nil {
+		return AccountState{}, fmt.Errorf("查询账号状态: %w", err)
+	}
+	return state, nil
+}
+
+// AccountStatus 只查询账号状态，保留用于兼容调用方。
+func (r *Repository) AccountStatus(ctx context.Context, userID int64) (Status, error) {
+	state, err := r.AccountState(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	return state.Status, nil
 }
 
 // UpdateProfile 更新允许编辑的资料字段并返回更新后的账号。
@@ -139,7 +184,7 @@ func findUser(ctx context.Context, q queryer, userID int64) (*User, error) {
 
 // scanUser 按 userColumns 的顺序读取账号，extra 用于追加 password_hash。
 func scanUser(row *sql.Row, u *User, extra ...any) error {
-	dest := []any{&u.ID, &u.Username, &u.Nickname, &u.AvatarURL, &u.Bio, &u.Status, &u.CreatedAt, &u.UpdatedAt}
+	dest := []any{&u.ID, &u.Username, &u.Nickname, &u.AvatarURL, &u.Bio, &u.Status, &u.AuthVersion, &u.CreatedAt, &u.UpdatedAt}
 	dest = append(dest, extra...)
 
 	err := row.Scan(dest...)

@@ -28,12 +28,24 @@ type Follow struct {
 	CreatedAt  time.Time
 }
 
+// RelationState 是当前用户对目标用户的关注关系状态。
+// Following 表示我关注对方，FollowedBy 表示对方关注我，Mutual 表示互相关注（好友）。
+type RelationState struct {
+	Following  bool
+	FollowedBy bool
+	Mutual     bool
+}
+
 // 业务错误。对外只暴露统一文案，底层原因通过 response.Error 的 cause 记录。
 var (
 	// ErrAlreadyFollowing 表示关注关系已存在，由唯一索引 uk_pair 判定。
 	ErrAlreadyFollowing = errors.New("已关注")
 	// ErrNotFound 表示目标用户不存在或已禁用，两者对外不区分。
 	ErrNotFound = errors.New("用户不存在")
+	// ErrBlocked 表示双方存在拉黑关系，不能关注或查看关注状态。
+	ErrBlocked = errors.New("存在拉黑关系")
+	// ErrAccountChanged 表示事务内复核时操作者账号已不可写。
+	ErrAccountChanged = errors.New("账号状态已变化")
 	// ErrUnavailable 表示 MySQL 不可用等依赖故障。
 	ErrUnavailable = errors.New("依赖服务不可用")
 )

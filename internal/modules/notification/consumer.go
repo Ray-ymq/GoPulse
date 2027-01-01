@@ -257,6 +257,10 @@ func (c *Consumer) handle(ctx context.Context, delivery amqp.Delivery) outcome {
 		return c.handleLikeCreated(ctx, delivery, env)
 	case outbox.TypeCommentCreated:
 		return c.handleCommentCreated(ctx, delivery, env)
+	case outbox.TypeCommentReplyCreated:
+		return c.handleCommentReplyCreated(ctx, delivery, env)
+	case outbox.TypeCommentLikeCreated:
+		return c.handleCommentLikeCreated(ctx, delivery, env)
 	default:
 		c.log.Error("未知事件类型，转入死信队列",
 			zap.String("message_id", delivery.MessageId),
@@ -385,6 +389,114 @@ func (c *Consumer) handleCommentCreated(ctx context.Context, delivery amqp.Deliv
 		Type:       TypeComment,
 		PostID:     postID,
 		CommentID:  commentID,
+		CreatedAt:  env.CreatedAt(),
+	})
+}
+
+// handleCommentReplyCreated 把 comment_reply_created 映射为一条回复通知。
+func (c *Consumer) handleCommentReplyCreated(ctx context.Context, delivery amqp.Delivery, env outbox.Envelope) outcome {
+	payload, err := outbox.DecodeCommentReplyCreated(env.Payload)
+	if err != nil {
+		c.log.Error("comment_reply_created payload 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId),
+			zap.Error(err),
+		)
+		return outcomeReject
+	}
+	postID, ok := c.parsePayloadID(delivery, env.Type, "post_id", payload.PostID)
+	if !ok {
+		return outcomeReject
+	}
+	commentID, ok := c.parsePayloadID(delivery, env.Type, "comment_id", payload.CommentID)
+	if !ok {
+		return outcomeReject
+	}
+	rootID, ok := c.parsePayloadID(delivery, env.Type, "root_id", payload.RootID)
+	if !ok {
+		return outcomeReject
+	}
+	if _, ok := c.parsePayloadID(delivery, env.Type, "parent_id", payload.ParentID); !ok {
+		return outcomeReject
+	}
+	actorID, ok := c.parsePayloadID(delivery, env.Type, "actor_id", payload.ActorID)
+	if !ok {
+		return outcomeReject
+	}
+	receiverID, ok := c.parsePayloadID(delivery, env.Type, "receiver_id", payload.ReceiverID)
+	if !ok {
+		return outcomeReject
+	}
+	// 回复自己不需要通知；正常链路不会产生该事件，这里只做兜底。
+	if actorID == receiverID {
+		return outcomeAck
+	}
+
+	id, ok := c.eventID(delivery, env)
+	if !ok {
+		return outcomeReject
+	}
+	return c.insert(ctx, delivery, &Notification{
+		ID:         id,
+		ReceiverID: receiverID,
+		ActorID:    actorID,
+		Type:       TypeReply,
+		PostID:     postID,
+		CommentID:  commentID,
+		RootID:     rootID,
+		CreatedAt:  env.CreatedAt(),
+	})
+}
+
+// handleCommentLikeCreated 把 comment_like_created 映射为一条评论点赞通知。
+func (c *Consumer) handleCommentLikeCreated(ctx context.Context, delivery amqp.Delivery, env outbox.Envelope) outcome {
+	payload, err := outbox.DecodeCommentLikeCreated(env.Payload)
+	if err != nil {
+		c.log.Error("comment_like_created payload 非法，转入死信队列",
+			zap.String("message_id", delivery.MessageId),
+			zap.Error(err),
+		)
+		return outcomeReject
+	}
+	postID, ok := c.parsePayloadID(delivery, env.Type, "post_id", payload.PostID)
+	if !ok {
+		return outcomeReject
+	}
+	commentID, ok := c.parsePayloadID(delivery, env.Type, "comment_id", payload.CommentID)
+	if !ok {
+		return outcomeReject
+	}
+	var rootID int64
+	if payload.RootID != "0" {
+		rootID, ok = c.parsePayloadID(delivery, env.Type, "root_id", payload.RootID)
+		if !ok {
+			return outcomeReject
+		}
+	}
+	actorID, ok := c.parsePayloadID(delivery, env.Type, "actor_id", payload.ActorID)
+	if !ok {
+		return outcomeReject
+	}
+	receiverID, ok := c.parsePayloadID(delivery, env.Type, "receiver_id", payload.ReceiverID)
+	if !ok {
+		return outcomeReject
+	}
+	// 点赞自己的评论不需要通知；正常链路不会产生该事件，这里只做兜底。
+	if actorID == receiverID {
+		return outcomeAck
+	}
+
+	id, ok := c.eventID(delivery, env)
+	if !ok {
+		return outcomeReject
+	}
+	return c.insert(ctx, delivery, &Notification{
+		ID:         id,
+		ReceiverID: receiverID,
+		ActorID:    actorID,
+		Type:       TypeCommentLike,
+		PostID:     postID,
+		CommentID:  commentID,
+		RootID:     rootID,
 		CreatedAt:  env.CreatedAt(),
 	})
 }

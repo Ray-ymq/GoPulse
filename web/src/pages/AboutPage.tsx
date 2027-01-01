@@ -18,6 +18,7 @@ const STACK_GROUPS = [
       { name: 'Vite', version: '最新稳定版' },
       { name: 'React Router', version: '7.x' },
       { name: 'Axios', version: '1.x' },
+      { name: 'TanStack Query', version: '5.x' },
     ],
   },
   {
@@ -48,26 +49,29 @@ const DEVELOPMENT_ORDER = [
 
 export function AboutPage() {
   return (
-    <div className="container page">
-      <header className="page-header">
-        <p className="eyebrow">技术栈与开发顺序</p>
-        <h1 className="page-title">先把地基打稳，再长出业务。</h1>
-        <p className="page-lede">
-          后端使用 Go 与 Gin，数据落在 MySQL，登录态、Feed 与热榜放在 Redis，
-          事件通过 RabbitMQ 异步投递。前端独立管理依赖，经 Vite 代理访问后端。
-        </p>
+    <div className="page-wrap page-wrap--medium">
+      <header className="page-head">
+        <div>
+          <p className="kicker">DEVELOPMENT · STACK</p>
+          <h1 tabIndex={-1}>技术栈</h1>
+          <p className="page-desc">
+            后端使用 Go 与 Gin，数据落在 MySQL，登录态、Feed 与热榜放在
+            Redis，事件通过 RabbitMQ 异步投递。前端独立管理依赖，经 Vite
+            代理访问后端。
+          </p>
+        </div>
       </header>
 
-      <section className="stack-grid" aria-label="技术栈">
+      <section className="dev-stack-grid" aria-label="技术栈">
         {STACK_GROUPS.map((group) => (
-          <article className="card" key={group.title}>
+          <article className="dev-card" key={group.title}>
             <h2>{group.title}</h2>
-            <p className="card-sub">{group.subtitle}</p>
-            <ul className="stack-list">
+            <p className="dev-card-sub">{group.subtitle}</p>
+            <ul className="dev-stack-list">
               {group.items.map((item) => (
-                <li className="stack-row" key={item.name}>
+                <li className="dev-stack-row" key={item.name}>
                   <span>{item.name}</span>
-                  <span className="stack-version">{item.version}</span>
+                  <span className="dev-stack-version">{item.version}</span>
                 </li>
               ))}
             </ul>
@@ -75,17 +79,25 @@ export function AboutPage() {
         ))}
       </section>
 
-      <section className="order-section" aria-labelledby="order-title">
-        <h2 id="order-title" className="section-title">
-          基线功能的开发顺序
-        </h2>
-        <p className="section-sub">
-          每一步都为后一步准备数据与链路：先有用户，再有内容与关系，最后用事件流串起通知与 Feed。
-        </p>
-        <ol className="order-list">
+      <section
+        className="dev-card"
+        aria-labelledby="dev-order-title"
+      >
+        <div className="dev-card-head">
+          <div>
+            <h2 id="dev-order-title">基线功能的开发顺序</h2>
+            <p>
+              每一步都为后一步准备数据与链路：先有用户，再有内容与关系，最后用事件流串起通知与
+              Feed。
+            </p>
+          </div>
+        </div>
+        <ol className="dev-order-list">
           {DEVELOPMENT_ORDER.map((step, index) => (
-            <li className="order-item" key={step}>
-              <span className="order-index">{String(index + 1).padStart(2, '0')}</span>
+            <li className="dev-order-item" key={step}>
+              <span className="dev-order-index">
+                {String(index + 1).padStart(2, '0')}
+              </span>
               <span>{step}</span>
             </li>
           ))}

@@ -22,6 +22,7 @@ type fakeRepo struct {
 	mu        sync.Mutex
 	byName    map[string]*storedUser
 	byID      map[int64]*storedUser
+	public    map[int64]PublicProfile
 	createErr error
 	findErr   error
 }
@@ -32,7 +33,11 @@ type storedUser struct {
 }
 
 func newFakeRepo() *fakeRepo {
-	return &fakeRepo{byName: map[string]*storedUser{}, byID: map[int64]*storedUser{}}
+	return &fakeRepo{
+		byName: map[string]*storedUser{},
+		byID:   map[int64]*storedUser{},
+		public: map[int64]PublicProfile{},
+	}
 }
 
 func (f *fakeRepo) Create(_ context.Context, u *User, passwordHash string) error {
@@ -76,6 +81,25 @@ func (f *fakeRepo) FindByID(_ context.Context, userID int64) (*User, error) {
 	}
 	u := stored.user
 	return &u, nil
+}
+
+func (f *fakeRepo) FindPublicByID(_ context.Context, userID int64) (*PublicProfile, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	stored, ok := f.byID[userID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	p := &PublicProfile{User: stored.user}
+	if extra, ok := f.public[userID]; ok {
+		p.PostCount = extra.PostCount
+		p.FollowingCount = extra.FollowingCount
+		p.FollowerCount = extra.FollowerCount
+	}
+	return p, nil
 }
 
 func (f *fakeRepo) UpdateProfile(_ context.Context, userID int64, patch ProfilePatch) (*User, error) {
@@ -538,6 +562,55 @@ func TestProfileReturnsNotFound(t *testing.T) {
 	_, err := env.svc.Profile(context.Background(), 404)
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("错误应为 ErrNotFound，实际为 %v", err)
+	}
+}
+
+func TestPublicProfileReturnsStats(t *testing.T) {
+	env := newTestEnv(t)
+	u, err := env.svc.Register(context.Background(), RegisterInput{Username: "public_user", Password: "12345678"})
+	if err != nil {
+		t.Fatalf("注册失败: %v", err)
+	}
+	env.repo.mu.Lock()
+	env.repo.public[u.ID] = PublicProfile{PostCount: 2, FollowingCount: 1, FollowerCount: 3}
+	env.repo.mu.Unlock()
+
+	p, err := env.svc.PublicProfile(context.Background(), u.ID)
+	if err != nil {
+		t.Fatalf("查询公开资料失败: %v", err)
+	}
+	if p.Username != u.Username || p.Nickname != u.Nickname {
+		t.Errorf("公开资料与注册资料不一致: %+v", p)
+	}
+	if p.PostCount != 2 || p.FollowingCount != 1 || p.FollowerCount != 3 {
+		t.Errorf("统计 = %d/%d/%d, want 2/1/3", p.PostCount, p.FollowingCount, p.FollowerCount)
+	}
+}
+
+func TestPublicProfileHidesDisabledAndMissing(t *testing.T) {
+	env := newTestEnv(t)
+	u, err := env.svc.Register(context.Background(), RegisterInput{Username: "public_user", Password: "12345678"})
+	if err != nil {
+		t.Fatalf("注册失败: %v", err)
+	}
+	env.repo.mu.Lock()
+	env.repo.byID[u.ID].user.Status = StatusDisabled
+	env.repo.mu.Unlock()
+
+	if _, err := env.svc.PublicProfile(context.Background(), u.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("已禁用账号应返回 ErrNotFound，实际为 %v", err)
+	}
+	if _, err := env.svc.PublicProfile(context.Background(), 404); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在账号应返回 ErrNotFound，实际为 %v", err)
+	}
+}
+
+func TestPublicProfileMapsStoreFailure(t *testing.T) {
+	env := newTestEnv(t)
+	env.repo.findErr = errors.New("connection refused")
+
+	if _, err := env.svc.PublicProfile(context.Background(), 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("依赖失败应返回 ErrUnavailable，实际为 %v", err)
 	}
 }
 

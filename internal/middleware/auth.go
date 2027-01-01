@@ -14,7 +14,7 @@ import (
 
 // AccountLookup 查询账号状态，供鉴权中间件确认账号仍存在且未被禁用。
 type AccountLookup interface {
-	AccountStatus(ctx context.Context, userID int64) (user.Status, error)
+	AccountState(ctx context.Context, userID int64) (user.AccountState, error)
 }
 
 // RequireToken 只校验 JWT，不访问 session 与账号状态，用于登出。
@@ -50,7 +50,7 @@ func Authenticate(signer *auth.Signer, sessions *auth.SessionStore, accounts Acc
 			return
 		}
 
-		status, err := accounts.AccountStatus(ctx, identity.UserID)
+		state, err := accounts.AccountState(ctx, identity.UserID)
 		switch {
 		case errors.Is(err, user.ErrNotFound):
 			response.Abort(c, response.ErrUnauthorized)
@@ -58,8 +58,14 @@ func Authenticate(signer *auth.Signer, sessions *auth.SessionStore, accounts Acc
 		case err != nil:
 			response.Abort(c, response.ErrUnavailable.WithCause(err))
 			return
-		case status != user.StatusActive:
+		case state.Status == user.StatusDeleted:
+			response.Abort(c, response.ErrUnauthorized)
+			return
+		case state.Status != user.StatusActive:
 			response.Abort(c, response.ErrForbidden)
+			return
+		case state.AuthVersion != identity.AuthVersion:
+			response.Abort(c, response.ErrUnauthorized)
 			return
 		}
 

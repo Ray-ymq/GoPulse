@@ -1,17 +1,29 @@
-import { Navigate, Outlet, useLocation } from 'react-router-dom'
+import { Navigate, Outlet, useLocation, useOutletContext } from 'react-router-dom'
 import { useAuth } from './AuthProvider'
 import { Failure, Skeleton } from '../components/ui/UI'
 import { session } from './session'
 export function RequireAuth() {
   const auth = useAuth(),
-    location = useLocation()
-  if (auth.checking) return <Skeleton />
+    location = useLocation(),
+    outletContext = useOutletContext<unknown>()
+  if (auth.checking)
+    return (
+      <div className="page-wrap">
+        <Skeleton />
+      </div>
+    )
   if (auth.error)
     return (
-      <>
+      <div className="page-wrap">
         <Failure error={auth.error} retry={() => void auth.retry()} />
-        <button onClick={() => session.replace()}>清除本地登录状态</button>
-      </>
+        <button
+          type="button"
+          className="btn btn--quiet"
+          onClick={() => session.replace()}
+        >
+          清除本地登录状态
+        </button>
+      </div>
     )
   if (!auth.user)
     return (
@@ -20,5 +32,5 @@ export function RequireAuth() {
         replace
       />
     )
-  return <Outlet key={auth.snapshot.epoch} />
+  return <Outlet key={auth.snapshot.epoch} context={outletContext} />
 }

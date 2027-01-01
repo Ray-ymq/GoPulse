@@ -11,6 +11,7 @@ import (
 
 	"github.com/bwmarrin/snowflake"
 
+	"gopulse/internal/auth"
 	"gopulse/internal/config"
 	"gopulse/internal/outbox"
 )
@@ -28,6 +29,7 @@ type fakeStore struct {
 	existsErr   error
 	createCalls int
 	listCalls   int
+	lastImages  []int64
 }
 
 func newFakeStore() *fakeStore {
@@ -38,15 +40,58 @@ func newFakeStore() *fakeStore {
 	}
 }
 
-func (f *fakeStore) Create(_ context.Context, p *Post, ev outbox.Event) error {
+func (f *fakeStore) Create(
+	_ context.Context, _ int64, _ uint64, p *Post, imageIDs []int64, ev outbox.Event,
+) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createCalls++
 	if f.createErr != nil {
 		return f.createErr
 	}
+	f.lastImages = append([]int64(nil), imageIDs...)
 	f.items[p.ID] = Item{Post: *p, Author: f.authors[p.AuthorID]}
 	f.created = append(f.created, ev)
+	return nil
+}
+
+func (f *fakeStore) Update(
+	_ context.Context, actorID int64, _ uint64, postID int64, patch UpdatePatch,
+) (*Post, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	item, ok := f.items[postID]
+	if !ok || item.Post.Status != StatusNormal {
+		return nil, ErrNotFound
+	}
+	if item.Post.AuthorID != actorID {
+		return nil, ErrForbidden
+	}
+	p := item.Post
+	if patch.Content != nil {
+		p.Content = *patch.Content
+	}
+	if p.Content == "" && len(p.Images) == 0 && (!patch.ImageIDsSet || len(patch.ImageIDs) == 0) {
+		return nil, invalid("正文和图片不能同时为空")
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	p.UpdatedAt = now
+	p.EditedAt = &now
+	f.items[postID] = Item{Post: p, Author: item.Author}
+	return &p, nil
+}
+
+func (f *fakeStore) Delete(_ context.Context, actorID int64, _ uint64, postID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	item, ok := f.items[postID]
+	if !ok || item.Post.Status != StatusNormal {
+		return ErrNotFound
+	}
+	if item.Post.AuthorID != actorID {
+		return ErrForbidden
+	}
+	delete(f.items, postID)
 	return nil
 }
 
@@ -145,7 +190,7 @@ func newTestService(t *testing.T, mutate ...func(*fakeStore)) (*Service, *fakeSt
 func TestCreateWritesPostAndEvent(t *testing.T) {
 	svc, store := newTestService(t)
 
-	item, err := svc.Create(context.Background(), 7, CreateInput{Content: strPtr("  你好，GoPulse  ")})
+	item, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{Content: strPtr("  你好，GoPulse  ")})
 	if err != nil {
 		t.Fatalf("发帖失败: %v", err)
 	}
@@ -212,7 +257,7 @@ func TestCreateRejectsInvalidContent(t *testing.T) {
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
 			var validation *ValidationError
-			if _, err := svc.Create(context.Background(), 7, CreateInput{Content: content}); !errors.As(err, &validation) {
+			if _, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{Content: content}); !errors.As(err, &validation) {
 				t.Fatalf("应返回 ValidationError，实际为 %v", err)
 			}
 		})
@@ -225,7 +270,7 @@ func TestCreateRejectsInvalidContent(t *testing.T) {
 func TestCreateRequiresExistingAuthor(t *testing.T) {
 	svc, store := newTestService(t)
 
-	_, err := svc.Create(context.Background(), 404, CreateInput{Content: strPtr("hi")})
+	_, err := svc.Create(context.Background(), auth.Identity{UserID: 404}, CreateInput{Content: strPtr("hi")})
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("作者不存在应返回 ErrUserNotFound，实际为 %v", err)
 	}
@@ -237,7 +282,7 @@ func TestCreateRequiresExistingAuthor(t *testing.T) {
 func TestCreateMapsStoreFailure(t *testing.T) {
 	svc, _ := newTestService(t, func(f *fakeStore) { f.createErr = errors.New("connection refused") })
 
-	_, err := svc.Create(context.Background(), 7, CreateInput{Content: strPtr("hi")})
+	_, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{Content: strPtr("hi")})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("依赖失败应返回 ErrUnavailable，实际为 %v", err)
 	}
@@ -249,12 +294,101 @@ func TestCreateReportsCommitUncertain(t *testing.T) {
 		f.createErr = errors.Join(ErrCommitUncertain, commitErr)
 	})
 
-	_, err := svc.Create(context.Background(), 7, CreateInput{Content: strPtr("hi")})
+	_, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{Content: strPtr("hi")})
 	if !errors.Is(err, ErrCommitUncertain) {
 		t.Fatalf("提交报错应返回 ErrCommitUncertain，实际为 %v", err)
 	}
 	if !errors.Is(err, commitErr) {
 		t.Fatalf("提交报错应保留底层错误，实际为 %v", err)
+	}
+}
+
+func TestCreateAllowsImageOnlyPostAndPassesOrderedIDs(t *testing.T) {
+	svc, store := newTestService(t)
+	item, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{
+		ImageIDs: []string{"12", "11"},
+	})
+	if err != nil {
+		t.Fatalf("纯图片帖失败: %v", err)
+	}
+	if item.Post.Content != "" {
+		t.Errorf("纯图片帖正文 = %q, want 空字符串", item.Post.Content)
+	}
+	if len(store.lastImages) != 2 || store.lastImages[0] != 12 || store.lastImages[1] != 11 {
+		t.Errorf("图片 ID = %v, want [12 11]（保持请求顺序）", store.lastImages)
+	}
+}
+
+func TestCreateRejectsInvalidImageIDs(t *testing.T) {
+	svc, store := newTestService(t)
+	ten := make([]string, 10)
+	for i := range ten {
+		ten[i] = strings.Repeat("1", i+1)
+	}
+	cases := [][]string{
+		{"1", "1"},
+		{"0"},
+		{"01"},
+		{"1.0"},
+		{"abc"},
+		ten,
+	}
+	for _, ids := range cases {
+		var validation *ValidationError
+		if _, err := svc.Create(context.Background(), auth.Identity{UserID: 7}, CreateInput{
+			ImageIDs: ids,
+		}); !errors.As(err, &validation) {
+			t.Fatalf("图片 ID %v 应返回 ValidationError，实际为 %v", ids, err)
+		}
+	}
+	if store.createCalls != 0 {
+		t.Errorf("参数错误时不应写入，实际 %d 次", store.createCalls)
+	}
+}
+
+func TestUpdateValidatesFieldsAndOwnership(t *testing.T) {
+	svc, store := newTestService(t)
+	store.addPost(100, 7)
+	store.addPost(101, 8)
+
+	var validation *ValidationError
+	if _, err := svc.Update(context.Background(), auth.Identity{UserID: 7}, 100, UpdateInput{}); !errors.As(err, &validation) {
+		t.Fatalf("空更新应返回 ValidationError，实际为 %v", err)
+	}
+	if _, err := svc.Update(context.Background(), auth.Identity{UserID: 7}, 101, UpdateInput{
+		Content: strPtr("hello"),
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("非作者编辑应返回 ErrForbidden，实际为 %v", err)
+	}
+	if _, err := svc.Update(context.Background(), auth.Identity{UserID: 7}, 999, UpdateInput{
+		Content: strPtr("hello"),
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在帖子应返回 ErrNotFound，实际为 %v", err)
+	}
+	updated, err := svc.Update(context.Background(), auth.Identity{UserID: 7}, 100, UpdateInput{
+		Content: strPtr("  new  "),
+	})
+	if err != nil {
+		t.Fatalf("编辑失败: %v", err)
+	}
+	if updated.Post.Content != "new" || updated.Post.EditedAt == nil {
+		t.Errorf("编辑结果 = %+v", updated.Post)
+	}
+}
+
+func TestDeleteMapsOwnershipAndMissing(t *testing.T) {
+	svc, store := newTestService(t)
+	store.addPost(100, 7)
+	store.addPost(101, 8)
+
+	if err := svc.Delete(context.Background(), auth.Identity{UserID: 7}, 101); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("非作者删除应返回 ErrForbidden，实际为 %v", err)
+	}
+	if err := svc.Delete(context.Background(), auth.Identity{UserID: 7}, 100); err != nil {
+		t.Fatalf("删除失败: %v", err)
+	}
+	if err := svc.Delete(context.Background(), auth.Identity{UserID: 7}, 100); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("重复删除应返回 ErrNotFound，实际为 %v", err)
 	}
 }
 

@@ -7,6 +7,7 @@ import { queryClient } from './app/queryClient'
 import { AuthProvider } from './auth/AuthProvider'
 import { Feedback } from './app/Feedback'
 import './styles.css'
+import './styles/community.css'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

@@ -90,13 +90,14 @@ type actorResponse struct {
 	AvatarURL string `json:"avatar_url"`
 }
 
-// notificationResponse 是通知响应结构。post_id 与 comment_id 仅在非 0 时返回。
+// notificationResponse 是通知响应结构。post_id、comment_id 与 root_id 仅在非 0 时返回。
 type notificationResponse struct {
 	ID        string        `json:"id"`
 	Type      Type          `json:"type"`
 	Actor     actorResponse `json:"actor"`
 	PostID    string        `json:"post_id,omitempty"`
 	CommentID string        `json:"comment_id,omitempty"`
+	RootID    string        `json:"root_id,omitempty"`
 	IsRead    bool          `json:"is_read"`
 	CreatedAt string        `json:"created_at"`
 }
@@ -136,6 +137,9 @@ func newNotificationResponse(item Item) notificationResponse {
 	}
 	if item.Notification.CommentID != 0 {
 		resp.CommentID = formatID(item.Notification.CommentID)
+	}
+	if item.Notification.RootID != 0 {
+		resp.RootID = formatID(item.Notification.RootID)
 	}
 	return resp
 }

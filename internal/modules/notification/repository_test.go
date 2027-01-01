@@ -215,6 +215,29 @@ func TestRepositoryListCursor(t *testing.T) {
 	}
 }
 
+func TestRepositoryInsertAndListRootID(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewRepository(db)
+	receiverID := newTestUser(t, db)
+	actorID := newTestUser(t, db)
+	ctx := context.Background()
+	n := newTestNotification(t, db, receiverID, actorID)
+	n.Type = TypeReply
+	n.PostID = testNode(t).Generate().Int64()
+	n.CommentID = testNode(t).Generate().Int64()
+	n.RootID = testNode(t).Generate().Int64()
+	if err := repo.Insert(ctx, n); err != nil {
+		t.Fatalf("写入通知失败: %v", err)
+	}
+	items, err := repo.List(ctx, ListParams{ReceiverID: receiverID, Limit: 10})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("List = %+v err=%v", items, err)
+	}
+	if items[0].Notification.RootID != n.RootID || items[0].Notification.Type != TypeReply {
+		t.Errorf("root_id 未持久化: %+v", items[0].Notification)
+	}
+}
+
 func TestRepositoryUnreadCount(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewRepository(db)

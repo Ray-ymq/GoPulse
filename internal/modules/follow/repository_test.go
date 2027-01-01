@@ -301,3 +301,33 @@ func TestFollowRepositoryTargetStatus(t *testing.T) {
 		t.Fatalf("不存在的账号应返回 ErrNotFound，实际为 %v", err)
 	}
 }
+
+func TestFollowRepositoryExists(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewRepository(db)
+	followerID := newTestUser(t, db, 0)
+	followeeID := newTestUser(t, db, 0)
+	f, ev := newTestFollow(t, db, followerID, followeeID)
+	ctx := context.Background()
+
+	following, err := repo.Exists(ctx, followerID, followeeID)
+	if err != nil || following {
+		t.Fatalf("未关注时 Exists = %t, %v; want false, nil", following, err)
+	}
+
+	if err := repo.Create(ctx, f, ev); err != nil {
+		t.Fatalf("关注失败: %v", err)
+	}
+	following, err = repo.Exists(ctx, followerID, followeeID)
+	if err != nil || !following {
+		t.Fatalf("关注后 Exists = %t, %v; want true, nil", following, err)
+	}
+
+	if err := repo.Delete(ctx, followerID, followeeID); err != nil {
+		t.Fatalf("取关失败: %v", err)
+	}
+	following, err = repo.Exists(ctx, followerID, followeeID)
+	if err != nil || following {
+		t.Fatalf("取关后 Exists = %t, %v; want false, nil", following, err)
+	}
+}

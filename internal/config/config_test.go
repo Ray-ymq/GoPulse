@@ -78,6 +78,30 @@ func TestLoadDefaults(t *testing.T) {
 		{"feed.consumer.redis_timeout", cfg.Feed.Consumer.RedisTimeout, 5 * time.Second},
 		{"feed.consumer.retry_backoff", cfg.Feed.Consumer.RetryBackoff, time.Second},
 		{"feed.consumer.max_retry_backoff", cfg.Feed.Consumer.MaxRetryBackoff, 30 * time.Second},
+		{"search.read_timeout", cfg.Search.ReadTimeout, 5 * time.Second},
+		{"search.page.default_limit", cfg.Search.Page.DefaultLimit, 20},
+		{"search.page.max_limit", cfg.Search.Page.MaxLimit, 50},
+		{"search.rate_limit.window", cfg.Search.RateLimit.Window, time.Minute},
+		{"search.rate_limit.ip_limit", cfg.Search.RateLimit.IPLimit, 60},
+		{"search.term_dedupe_ttl", cfg.Search.TermDedupeTTL, 10 * time.Minute},
+		{"search.hot.page.default_limit", cfg.Search.Hot.Page.DefaultLimit, 10},
+		{"search.hot.page.max_limit", cfg.Search.Hot.Page.MaxLimit, 20},
+		{"search.hot.read.timeout", cfg.Search.Hot.Read.Timeout, 10 * time.Second},
+		{"search.hot.materialize.interval", cfg.Search.Hot.Materialize.Interval, 5 * time.Minute},
+		{"search.hot.materialize.timeout", cfg.Search.Hot.Materialize.Timeout, 5 * time.Second},
+		{"search.hot.materialize.lock_ttl", cfg.Search.Hot.Materialize.LockTTL, 10 * time.Second},
+		{"search.hot.rank_ttl", cfg.Search.Hot.RankTTL, 30 * time.Minute},
+		{"search.hot.window", cfg.Search.Hot.Window, 24 * time.Hour},
+		{"search.hot.retention", cfg.Search.Hot.Retention, 168 * time.Hour},
+		{"discover.page.default_limit", cfg.Discover.Page.DefaultLimit, 20},
+		{"discover.page.max_limit", cfg.Discover.Page.MaxLimit, 50},
+		{"discover.read.timeout", cfg.Discover.Read.Timeout, 10 * time.Second},
+		{"discover.materialize.interval", cfg.Discover.Materialize.Interval, 5 * time.Minute},
+		{"discover.materialize.timeout", cfg.Discover.Materialize.Timeout, 5 * time.Second},
+		{"discover.materialize.lock_ttl", cfg.Discover.Materialize.LockTTL, 10 * time.Second},
+		{"discover.rank_ttl", cfg.Discover.RankTTL, 30 * time.Minute},
+		{"discover.window", cfg.Discover.Window, 72 * time.Hour},
+		{"discover.max_per_author", cfg.Discover.MaxPerAuthor, 2},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -291,6 +315,75 @@ func TestValidateRejectsInvalidConfig(t *testing.T) {
 		{"热榜指数超过上限", func(c *Config) {
 			c.Hot.Score.Exponent = math.Nextafter(MaxHotScoreExponent, math.Inf(1))
 		}, "hot.score.exponent"},
+		{"搜索默认分页非正", func(c *Config) { c.Search.Page.DefaultLimit = 0 }, "search.page.default_limit"},
+		{"搜索分页上限超过硬上限", func(c *Config) {
+			c.Search.Page.DefaultLimit = 20
+			c.Search.Page.MaxLimit = MaxSearchPageLimit + 1
+		}, "search.page.max_limit"},
+		{"搜索读取期限非正", func(c *Config) { c.Search.ReadTimeout = 0 }, "search.read_timeout"},
+		{"搜索限流窗口过短", func(c *Config) { c.Search.RateLimit.Window = 500 * time.Millisecond }, "search.rate_limit.window"},
+		{"搜索限流配额非正", func(c *Config) { c.Search.RateLimit.IPLimit = 0 }, "search.rate_limit.ip_limit"},
+		{"搜索去重窗口非正", func(c *Config) { c.Search.TermDedupeTTL = 0 }, "search.term_dedupe_ttl"},
+		{"热搜词默认分页非正", func(c *Config) { c.Search.Hot.Page.DefaultLimit = 0 }, "search.hot.page.default_limit"},
+		{"热搜词分页上限超过硬上限", func(c *Config) {
+			c.Search.Hot.Page.DefaultLimit = 10
+			c.Search.Hot.Page.MaxLimit = MaxHotSearchPageLimit + 1
+		}, "search.hot.page.max_limit"},
+		{"热搜词读取期限非正", func(c *Config) { c.Search.Hot.Read.Timeout = 0 }, "search.hot.read.timeout"},
+		{"热搜词读取期限不大于构建期限", func(c *Config) {
+			c.Search.Hot.Read.Timeout = 5 * time.Second
+			c.Search.Hot.Materialize.Timeout = 5 * time.Second
+		}, "search.hot.read.timeout"},
+		{"热搜词构建锁 TTL 小于构建期限", func(c *Config) {
+			c.Search.Hot.Materialize.Timeout = 6 * time.Second
+			c.Search.Hot.Materialize.LockTTL = 5 * time.Second
+		}, "search.hot.materialize.lock_ttl"},
+		{"热搜词刷新间隔过短", func(c *Config) {
+			c.Search.Hot.Materialize.Interval = 500 * time.Millisecond
+		}, "search.hot.materialize.interval"},
+		{"热搜词 TTL 不大于刷新间隔", func(c *Config) {
+			c.Search.Hot.RankTTL = 5 * time.Minute
+			c.Search.Hot.Materialize.Interval = 5 * time.Minute
+		}, "search.hot.rank_ttl"},
+		{"热搜词窗口非整小时", func(c *Config) {
+			c.Search.Hot.Window = 90 * time.Minute
+		}, "search.hot.window"},
+		{"热搜词窗口过短", func(c *Config) {
+			c.Search.Hot.Window = 0
+		}, "search.hot.window"},
+		{"热搜词保留时间小于窗口", func(c *Config) {
+			c.Search.Hot.Window = 24 * time.Hour
+			c.Search.Hot.Retention = 23 * time.Hour
+		}, "search.hot.retention"},
+		{"发现默认分页非正", func(c *Config) { c.Discover.Page.DefaultLimit = 0 }, "discover.page.default_limit"},
+		{"发现分页上限小于默认值", func(c *Config) {
+			c.Discover.Page.DefaultLimit = 20
+			c.Discover.Page.MaxLimit = 19
+		}, "discover.page.max_limit"},
+		{"发现分页上限超过硬上限", func(c *Config) {
+			c.Discover.Page.DefaultLimit = 20
+			c.Discover.Page.MaxLimit = MaxDiscoverPageLimit + 1
+		}, "discover.page.max_limit"},
+		{"发现读取期限非正", func(c *Config) { c.Discover.Read.Timeout = 0 }, "discover.read.timeout"},
+		{"发现读取期限不大于构建期限", func(c *Config) {
+			c.Discover.Read.Timeout = 5 * time.Second
+			c.Discover.Materialize.Timeout = 5 * time.Second
+		}, "discover.read.timeout"},
+		{"发现构建锁 TTL 小于构建期限", func(c *Config) {
+			c.Discover.Materialize.Timeout = 6 * time.Second
+			c.Discover.Materialize.LockTTL = 5 * time.Second
+		}, "discover.materialize.lock_ttl"},
+		{"发现刷新间隔过短", func(c *Config) {
+			c.Discover.Materialize.Interval = 500 * time.Millisecond
+		}, "discover.materialize.interval"},
+		{"发现 TTL 不大于刷新间隔", func(c *Config) {
+			c.Discover.RankTTL = 5 * time.Minute
+			c.Discover.Materialize.Interval = 5 * time.Minute
+		}, "discover.rank_ttl"},
+		{"发现窗口过短", func(c *Config) { c.Discover.Window = 30 * time.Minute }, "discover.window"},
+		{"发现窗口过长", func(c *Config) { c.Discover.Window = 721 * time.Hour }, "discover.window"},
+		{"发现每作者上限过小", func(c *Config) { c.Discover.MaxPerAuthor = 0 }, "discover.max_per_author"},
+		{"发现每作者上限过大", func(c *Config) { c.Discover.MaxPerAuthor = 11 }, "discover.max_per_author"},
 	}
 
 	base, err := Load(missingConfigPath(t))
@@ -721,5 +814,44 @@ func TestMySQLDSN(t *testing.T) {
 	}
 	if !migrateDSN.MultiStatements {
 		t.Error("迁移连接应开启 multiStatements")
+	}
+}
+
+func TestValidateAuthEmailAndOAuthConfig(t *testing.T) {
+	cfg, err := Load(missingConfigPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Auth.JWTSecret = strings.Repeat("j", MinJWTSecretBytes)
+	cfg.Auth.Email.Enabled = true
+	cfg.Auth.Email.Secret = strings.Repeat("e", 32)
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("默认 SMTP 配置在开发环境应合法: %v", err)
+	}
+	cfg.Auth.Email.Secret = "short"
+	if err := cfg.ValidateAuth(); err == nil || !strings.Contains(err.Error(), "auth.email.secret") {
+		t.Fatalf("邮箱密钥过短应被拒绝: %v", err)
+	}
+	cfg.Auth.Email.Secret = strings.Repeat("e", 32)
+	cfg.Auth.OAuth.GitHub.Enabled = true
+	cfg.Auth.OAuth.GitHub.ClientID = "id"
+	cfg.Auth.OAuth.GitHub.ClientSecret = "secret"
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("合法 OAuth 配置不应报错: %v", err)
+	}
+	cfg.Auth.Email.Enabled = false
+	if err := cfg.ValidateAuth(); err == nil || !strings.Contains(err.Error(), "auth.email") {
+		t.Fatalf("启用 OAuth 时应要求启用邮箱功能: %v", err)
+	}
+}
+
+func TestLoadExampleConfigValidatesAuth(t *testing.T) {
+	t.Setenv("GOPULSE_AUTH_JWT_SECRET", strings.Repeat("j", MinJWTSecretBytes))
+	cfg, err := Load("../../configs/config.example.yaml")
+	if err != nil {
+		t.Fatalf("加载配置示例失败: %v", err)
+	}
+	if err := cfg.ValidateAuth(); err != nil {
+		t.Fatalf("配置示例认证校验失败: %v", err)
 	}
 }

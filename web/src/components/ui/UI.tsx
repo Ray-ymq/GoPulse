@@ -1,14 +1,35 @@
-import { cx } from '../../styles/classes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/http'
 import type { Author } from '../../api/types'
-export function Avatar({ user }: { user: Author }) {
+import { Icon } from '../Icon'
+
+const AVATAR_VARIANTS = ['clay', 'pine', 'indigo', 'coffee', 'olive', 'ink'] as const
+
+export function Avatar({
+  user,
+  size,
+  me = false,
+}: {
+  user: Author
+  size?: 'sm' | 'md' | 'lg'
+  me?: boolean
+}) {
   const [failedUrl, setFailedUrl] = useState('')
+  const hash = Array.from(user.id).reduce(
+    (sum, char) => sum + char.charCodeAt(0),
+    0,
+  )
+  const variant = me ? 'me' : AVATAR_VARIANTS[hash % AVATAR_VARIANTS.length]
+  const name = user.nickname || user.username
   return (
     <span
-      className={cx(
-        `gp-avatar gp-avatar-${Array.from(user.id).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 3}`,
-      )}
+      className={[
+        'av',
+        `av--${variant}`,
+        size === 'sm' ? 'av--sm' : size === 'md' ? 'av--md' : size === 'lg' ? 'av--lg' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       aria-hidden="true"
     >
       {user.avatar_url && failedUrl !== user.avatar_url ? (
@@ -20,11 +41,12 @@ export function Avatar({ user }: { user: Author }) {
           onError={() => setFailedUrl(user.avatar_url)}
         />
       ) : (
-        (user.nickname || user.username).slice(0, 1)
+        Array.from(name)[0] ?? '?'
       )}
     </span>
   )
 }
+
 export function Failure({
   error,
   retry,
@@ -33,7 +55,7 @@ export function Failure({
   retry?: () => void
 }) {
   return (
-    <div role="alert" className={cx('gp-error')}>
+    <div role="alert" className="failure">
       <p>
         {error instanceof ApiError
           ? error.message
@@ -50,27 +72,37 @@ export function Failure({
           />
         </label>
       )}
-      {retry && <button onClick={retry}>重试</button>}
+      {retry && (
+        <button type="button" className="btn btn--quiet btn--small" onClick={retry}>
+          重试
+        </button>
+      )}
     </div>
   )
 }
+
 export function Skeleton() {
   return (
-    <div aria-label="正在加载" role="status" className={cx('gp-skeleton')}>
+    <div aria-label="正在加载" role="status" className="loading-skeleton">
       <span />
       <span />
       <span />
     </div>
   )
 }
+
 export function Dialog({
   title,
+  subtitle,
   children,
   close,
+  kind = 'confirm',
 }: {
   title: string
+  subtitle?: string
   children: ReactNode
   close: () => void
+  kind?: 'compose' | 'confirm'
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef(close)
@@ -112,22 +144,34 @@ export function Dialog({
     return () => {
       dialog.removeEventListener('keydown', trapFocus)
       dialog.removeEventListener('cancel', cancel)
-      dialog.close()
+      if (dialog.open) dialog.close()
       previous?.focus()
     }
   }, [])
   return (
     <dialog
       ref={ref}
-      className={cx('gp-dialog')}
+      className={kind === 'compose' ? 'compose-dialog' : 'confirm-dialog'}
       aria-labelledby="dialog-title"
     >
-      <header>
-        <h2 id="dialog-title">{title}</h2>
-        <button aria-label="关闭对话框" onClick={close}>
-          关闭
+      <div className="modal-head">
+        <div>
+          <h2 className="modal-title" id="dialog-title">
+            {title}
+          </h2>
+          {subtitle && <p className="modal-sub">{subtitle}</p>}
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={
+            kind === 'compose' ? '关闭发帖弹层' : '关闭确认对话框'
+          }
+          onClick={close}
+        >
+          <Icon name="x" />
         </button>
-      </header>
+      </div>
       {children}
     </dialog>
   )

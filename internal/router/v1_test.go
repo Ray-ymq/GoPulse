@@ -41,13 +41,18 @@ func TestWriteRoutesRequireAuth(t *testing.T) {
 		body   string
 	}{
 		{http.MethodPost, "/api/v1/posts", `{"content":"hi"}`},
+		{http.MethodPatch, "/api/v1/posts/2", `{"content":"hi"}`},
+		{http.MethodDelete, "/api/v1/posts/2", ""},
 		{http.MethodPut, "/api/v1/users/2/follow", ""},
 		{http.MethodDelete, "/api/v1/users/2/follow", ""},
+		{http.MethodGet, "/api/v1/users/2/follow", ""},
 		{http.MethodPut, "/api/v1/posts/2/like", ""},
 		{http.MethodDelete, "/api/v1/posts/2/like", ""},
 		{http.MethodPut, "/api/v1/posts/2/collect", ""},
 		{http.MethodDelete, "/api/v1/posts/2/collect", ""},
 		{http.MethodPost, "/api/v1/posts/2/comments", `{"content":"hi"}`},
+		{http.MethodPut, "/api/v1/comments/1/like", ""},
+		{http.MethodDelete, "/api/v1/comments/1/like", ""},
 		{http.MethodGet, "/api/v1/posts/2/interaction", ""},
 		{http.MethodGet, "/api/v1/users/me/likes", ""},
 		{http.MethodGet, "/api/v1/users/me/collects", ""},
@@ -108,8 +113,14 @@ func TestReadRoutesValidatePathBeforeStore(t *testing.T) {
 		"/api/v1/posts/abc/comments",
 		"/api/v1/posts/0/comments",
 		"/api/v1/posts/01/comments",
+		"/api/v1/posts/1/comments/abc/replies",
+		"/api/v1/posts/1/comments/0/replies",
+		"/api/v1/posts/1/comments/01/replies",
 		"/api/v1/users/abc/posts",
 		"/api/v1/users/0/posts",
+		"/api/v1/users/abc",
+		"/api/v1/users/0",
+		"/api/v1/users/01",
 	}
 	for _, path := range paths {
 		recorder := doBody(engine, http.MethodGet, path, "")
@@ -118,6 +129,17 @@ func TestReadRoutesValidatePathBeforeStore(t *testing.T) {
 		}
 		if code := decodeCode(t, recorder); code != 40001 {
 			t.Errorf("%s code = %d, want 40001", path, code)
+		}
+	}
+}
+
+func TestListRepliesRejectsInvalidPagingBeforeStore(t *testing.T) {
+	engine := newEngine(fakeProber{name: "mysql"})
+
+	for _, query := range []string{"?limit=0", "?limit=51", "?cursor=abc", "?cursor=01"} {
+		recorder := doBody(engine, http.MethodGet, "/api/v1/posts/1/comments/2/replies"+query, "")
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s 状态码 = %d, want 400", query, recorder.Code)
 		}
 	}
 }

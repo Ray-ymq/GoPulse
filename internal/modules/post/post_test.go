@@ -4,8 +4,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"gopulse/internal/config"
+	"gopulse/internal/modules/media"
 )
 
 func TestValidateContent(t *testing.T) {
@@ -58,15 +60,17 @@ func TestDecodeCreatePost(t *testing.T) {
 		t.Errorf("content = %v，解析阶段不应改写正文", in.Content)
 	}
 
-	// null 与缺失字段都解析为 nil，由 service 落到同一条错误。
-	for _, body := range []string{`{"content":null}`, `{}`} {
-		in, err := decodeCreatePost([]byte(body))
-		if err != nil {
-			t.Fatalf("%s 解析失败: %v", body, err)
-		}
-		if in.Content != nil {
-			t.Errorf("%s 的 content 应为 nil，实际为 %q", body, *in.Content)
-		}
+	// 缺失字段解析为 nil；显式 null 在解析阶段拒绝。
+	in, err = decodeCreatePost([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("缺失字段解析失败: %v", err)
+	}
+	if in.Content != nil {
+		t.Errorf("缺失 content 应为 nil，实际为 %q", *in.Content)
+	}
+	var validation *ValidationError
+	if _, err := decodeCreatePost([]byte(`{"content":null}`)); !errors.As(err, &validation) {
+		t.Fatalf("content null 应返回 ValidationError，实际为 %v", err)
 	}
 
 	invalidBodies := map[string]string{
@@ -168,5 +172,62 @@ func TestNewPageResponseSerializesEmptyItems(t *testing.T) {
 	resp = newPageResponse(Page{Items: []Item{{Post: Post{ID: 1}}}, NextCursor: &cursor})
 	if resp.NextCursor == nil || *resp.NextCursor != "42" {
 		t.Errorf("next_cursor = %v, want 42", resp.NextCursor)
+	}
+}
+
+func TestDecodePostImageFields(t *testing.T) {
+	in, err := decodeCreatePost([]byte(`{"image_ids":["12","11"]}`))
+	if err != nil {
+		t.Fatalf("纯图片发帖解析失败: %v", err)
+	}
+	if in.Content != nil || len(in.ImageIDs) != 2 {
+		t.Errorf("解析结果 = %+v", in)
+	}
+	for _, body := range []string{
+		`{"image_ids":null}`,
+		`{"image_ids":[1]}`,
+		`{"content":"a","image_ids":"12"}`,
+	} {
+		var validation *ValidationError
+		if _, err := decodeCreatePost([]byte(body)); !errors.As(err, &validation) {
+			t.Errorf("%s 应返回 ValidationError，实际为 %v", body, err)
+		}
+	}
+
+	update, err := decodeUpdatePost([]byte(`{"image_ids":[]}`))
+	if err != nil || !update.ImageIDsSet || len(update.ImageIDs) != 0 {
+		t.Errorf("空图片列表解析结果 = %+v, err=%v", update, err)
+	}
+	var validation *ValidationError
+	for _, body := range []string{`{}`, `{"content":null}`, `{"image_ids":null}`} {
+		if _, err := decodeUpdatePost([]byte(body)); !errors.As(err, &validation) {
+			t.Errorf("%s 应返回 ValidationError，实际为 %v", body, err)
+		}
+	}
+}
+
+func TestItemResponseIncludesImagesAndEditedAt(t *testing.T) {
+	edited := time.Date(2026, 12, 18, 1, 2, 3, 0, time.UTC)
+	resp := NewItemResponse(Item{
+		Post: Post{
+			ID: 1, Content: "", CreatedAt: edited, UpdatedAt: edited, EditedAt: &edited,
+			Images: []media.Image{{ID: 2, Width: 640, Height: 480}},
+		},
+		Author: Author{ID: 7, Username: "alice"},
+	})
+	if resp.EditedAt == nil || *resp.EditedAt != "2026-12-18T01:02:03Z" {
+		t.Errorf("edited_at = %v", resp.EditedAt)
+	}
+	if len(resp.Images) != 1 || resp.Images[0].ID != "2" ||
+		resp.Images[0].URL != "/api/v1/images/2" ||
+		resp.Images[0].Width != 640 || resp.Images[0].Height != 480 {
+		t.Errorf("images = %+v", resp.Images)
+	}
+	empty := NewItemResponse(Item{Post: Post{ID: 1}})
+	if empty.Images == nil || len(empty.Images) != 0 {
+		t.Error("无图片时 images 应为空数组，不能是 nil")
+	}
+	if empty.EditedAt != nil {
+		t.Error("未编辑时 edited_at 应为 nil")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -39,10 +40,29 @@ const (
 	MaxNotificationPageLimit = 100
 	// MaxInteractionPageLimit 是评论列表、我赞过与我收藏单页条数的硬上限。
 	MaxInteractionPageLimit = 100
+	// MaxRelationPageLimit 是关系扩展列表单页条数的硬上限。
+	MaxRelationPageLimit = 100
 	// MaxFeedPageLimit 是 Feed 列表单页条数的硬上限。
 	MaxFeedPageLimit = 100
 	// MaxHotPageLimit 是热榜列表单页条数的硬上限。
 	MaxHotPageLimit = 100
+	// MaxSearchPageLimit 是搜索接口单页条数的硬上限。
+	MaxSearchPageLimit = 100
+	// MaxHotSearchPageLimit 是热搜词接口单页条数的硬上限。
+	MaxHotSearchPageLimit = 50
+	// MaxDiscoverPageLimit 是推荐 Feed 单页条数的硬上限。
+	MaxDiscoverPageLimit = 100
+	// MaxMediaImagesPerPost 是单帖图片数量的硬上限，与 post_images.position 的约定一致。
+	MaxMediaImagesPerPost = 9
+	// MaxMediaFileBytes 是单张上传文件的硬上限，避免单请求占用过多内存。
+	MaxMediaFileBytes = 20 << 20
+	// MaxMediaEdge 是处理后的最长边上限。
+	MaxMediaEdge = 4096
+	// MaxMediaDecodeConcurrency 是同时解码/编码图片数的硬上限。
+	MaxMediaDecodeConcurrency = 16
+	// MaxMediaSourcePixels 与 MaxMediaSourceDimension 限制原图解码前的尺寸。
+	MaxMediaSourcePixels    = 100_000_000
+	MaxMediaSourceDimension = 32768
 	// MaxHotScoreWeight 限制权重，避免与 INT UNSIGNED 计数相乘、求和时溢出。
 	MaxHotScoreWeight = 1e6
 	// MinHotScoreSmoothingHours 与 MaxHotScoreSmoothingHours 限制帖龄平滑项（小时）。
@@ -69,11 +89,16 @@ type Config struct {
 	Snowflake    SnowflakeConfig    `mapstructure:"snowflake"`
 	Auth         AuthConfig         `mapstructure:"auth"`
 	Post         PostConfig         `mapstructure:"post"`
+	Media        MediaConfig        `mapstructure:"media"`
 	Interaction  InteractionConfig  `mapstructure:"interaction"`
+	Relation     RelationConfig     `mapstructure:"relation"`
 	Hot          HotConfig          `mapstructure:"hot"`
+	Search       SearchConfig       `mapstructure:"search"`
+	Discover     DiscoverConfig     `mapstructure:"discover"`
 	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Feed         FeedConfig         `mapstructure:"feed"`
+	Account      AccountConfig      `mapstructure:"account"`
 }
 
 // AppConfig 是 HTTP 服务的基础参数。
@@ -98,15 +123,95 @@ type AuthConfig struct {
 	// MaxBodyBytes 是注册、登录和编辑资料共用的请求体字节上限。
 	MaxBodyBytes int64           `mapstructure:"max_body_bytes"`
 	RateLimit    RateLimitConfig `mapstructure:"rate_limit"`
+	// WebBaseURL 是前端公开地址，用于扫码链接和 OAuth 前端回调。
+	WebBaseURL string `mapstructure:"web_base_url"`
+	// PublicAPIBaseURL 是后端公开地址，用于构造 OAuth 提供方回调地址。
+	PublicAPIBaseURL string      `mapstructure:"public_api_base_url"`
+	Email            EmailConfig `mapstructure:"email"`
+	OAuth            OAuthConfig `mapstructure:"oauth"`
+	QR               QRConfig    `mapstructure:"qr"`
 }
 
 // RateLimitConfig 是注册与登录的限流参数。
 type RateLimitConfig struct {
 	// Window 是各限流维度的计数窗口，从 Key 首次计数时开始。
-	Window             time.Duration `mapstructure:"window"`
-	RegisterIPLimit    int           `mapstructure:"register_ip_limit"`
-	LoginIPLimit       int           `mapstructure:"login_ip_limit"`
-	LoginUsernameLimit int           `mapstructure:"login_username_limit"`
+	Window                time.Duration `mapstructure:"window"`
+	RegisterIPLimit       int           `mapstructure:"register_ip_limit"`
+	LoginIPLimit          int           `mapstructure:"login_ip_limit"`
+	LoginUsernameLimit    int           `mapstructure:"login_username_limit"`
+	CodeRequestIPLimit    int           `mapstructure:"code_request_ip_limit"`
+	CodeRequestEmailLimit int           `mapstructure:"code_request_email_limit"`
+	CodeVerifyIPLimit     int           `mapstructure:"code_verify_ip_limit"`
+	CodeVerifyEmailLimit  int           `mapstructure:"code_verify_email_limit"`
+	OAuthStartIPLimit     int           `mapstructure:"oauth_start_ip_limit"`
+	OAuthCallbackIPLimit  int           `mapstructure:"oauth_callback_ip_limit"`
+	OAuthExchangeIPLimit  int           `mapstructure:"oauth_exchange_ip_limit"`
+	QRCreateIPLimit       int           `mapstructure:"qr_create_ip_limit"`
+	QRPollIPLimit         int           `mapstructure:"qr_poll_ip_limit"`
+	QRConfirmIPLimit      int           `mapstructure:"qr_confirm_ip_limit"`
+}
+
+// EmailConfig 是邮箱验证码与 SMTP 投递配置。
+type EmailConfig struct {
+	Enabled        bool              `mapstructure:"enabled"`
+	Secret         string            `mapstructure:"secret"`
+	CodeTTL        time.Duration     `mapstructure:"code_ttl"`
+	ResendInterval time.Duration     `mapstructure:"resend_interval"`
+	SMTP           SMTPConfig        `mapstructure:"smtp"`
+	Worker         EmailWorkerConfig `mapstructure:"worker"`
+}
+
+// SMTPConfig 是 SMTP 服务连接与 TLS 配置。
+type SMTPConfig struct {
+	Host     string        `mapstructure:"host"`
+	Port     int           `mapstructure:"port"`
+	Username string        `mapstructure:"username"`
+	Password string        `mapstructure:"password"`
+	From     string        `mapstructure:"from"`
+	TLSMode  string        `mapstructure:"tls_mode"`
+	Timeout  time.Duration `mapstructure:"timeout"`
+}
+
+// EmailWorkerConfig 是邮件任务处理器的参数。
+type EmailWorkerConfig struct {
+	Interval        time.Duration `mapstructure:"interval"`
+	BatchSize       int           `mapstructure:"batch_size"`
+	RetryBackoff    time.Duration `mapstructure:"retry_backoff"`
+	MaxRetryBackoff time.Duration `mapstructure:"max_retry_backoff"`
+	Retention       time.Duration `mapstructure:"retention"`
+}
+
+// OAuthConfig 是第三方 OAuth 登录配置。
+type OAuthConfig struct {
+	StateTTL    time.Duration  `mapstructure:"state_ttl"`
+	ExchangeTTL time.Duration  `mapstructure:"exchange_ttl"`
+	Timeout     time.Duration  `mapstructure:"timeout"`
+	GitHub      ProviderConfig `mapstructure:"github"`
+	Google      ProviderConfig `mapstructure:"google"`
+}
+
+// ProviderConfig 是单个 OAuth 提供方的配置。
+type ProviderConfig struct {
+	Enabled      bool   `mapstructure:"enabled"`
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
+}
+
+// QRConfig 是扫码登录配置。
+type QRConfig struct {
+	Enabled bool          `mapstructure:"enabled"`
+	TTL     time.Duration `mapstructure:"ttl"`
+}
+
+// AccountConfig 是账号后台任务的配置。
+type AccountConfig struct {
+	Deletion AccountDeletionConfig `mapstructure:"deletion"`
+}
+
+// AccountDeletionConfig 是注销数据清理 worker 的参数。
+type AccountDeletionConfig struct {
+	Interval  time.Duration `mapstructure:"interval"`
+	BatchSize int           `mapstructure:"batch_size"`
 }
 
 // PostConfig 是帖子接口的参数。
@@ -114,6 +219,35 @@ type PostConfig struct {
 	// MaxBodyBytes 是发帖请求体的字节上限，只用于 POST /posts。
 	MaxBodyBytes int64          `mapstructure:"max_body_bytes"`
 	Page         PostPageConfig `mapstructure:"page"`
+}
+
+// MediaConfig 是帖子图片上传、处理与清理的参数。
+type MediaConfig struct {
+	Root               string             `mapstructure:"root"`
+	MaxFileBytes       int64              `mapstructure:"max_file_bytes"`
+	MaxImagesPerPost   int                `mapstructure:"max_images_per_post"`
+	MaxSourcePixels    int64              `mapstructure:"max_source_pixels"`
+	MaxSourceDimension int                `mapstructure:"max_source_dimension"`
+	MaxEdge            int                `mapstructure:"max_edge"`
+	JPEGQuality        int                `mapstructure:"jpeg_quality"`
+	DecodeConcurrency  int                `mapstructure:"decode_concurrency"`
+	DraftTTL           time.Duration      `mapstructure:"draft_ttl"`
+	UploadTimeout      time.Duration      `mapstructure:"upload_timeout"`
+	Upload             MediaUploadConfig  `mapstructure:"upload"`
+	Cleanup            MediaCleanupConfig `mapstructure:"cleanup"`
+}
+
+// MediaUploadConfig 是图片上传的固定窗口限流参数。
+type MediaUploadConfig struct {
+	Window    time.Duration `mapstructure:"window"`
+	IPLimit   int           `mapstructure:"ip_limit"`
+	UserLimit int           `mapstructure:"user_limit"`
+}
+
+// MediaCleanupConfig 是图片文件清理 worker 的参数。
+type MediaCleanupConfig struct {
+	Interval  time.Duration `mapstructure:"interval"`
+	BatchSize int           `mapstructure:"batch_size"`
 }
 
 // PostPageConfig 是帖子列表的游标分页参数。
@@ -133,6 +267,19 @@ type InteractionConfig struct {
 
 // InteractionPageConfig 是评论列表、我赞过与我收藏的游标分页参数。
 type InteractionPageConfig struct {
+	// DefaultLimit 是省略 limit 时返回的条数。
+	DefaultLimit int `mapstructure:"default_limit"`
+	// MaxLimit 是客户端可请求的最大条数。
+	MaxLimit int `mapstructure:"max_limit"`
+}
+
+// RelationConfig 是关系扩展接口的参数。
+type RelationConfig struct {
+	Page RelationPageConfig `mapstructure:"page"`
+}
+
+// RelationPageConfig 是好友、好友分组、好友申请、拉黑与屏蔽列表的分页参数。
+type RelationPageConfig struct {
 	// DefaultLimit 是省略 limit 时返回的条数。
 	DefaultLimit int `mapstructure:"default_limit"`
 	// MaxLimit 是客户端可请求的最大条数。
@@ -180,6 +327,71 @@ type HotScoreConfig struct {
 	CollectWeight  float64 `mapstructure:"collect_weight"`
 	SmoothingHours float64 `mapstructure:"smoothing_hours"`
 	Exponent       float64 `mapstructure:"exponent"`
+}
+
+// SearchConfig 是搜索与热搜词模块的参数。
+type SearchConfig struct {
+	// ReadTimeout 限制单次搜索查询的总期限。
+	ReadTimeout time.Duration         `mapstructure:"read_timeout"`
+	Page        SearchPageConfig      `mapstructure:"page"`
+	RateLimit   SearchRateLimitConfig `mapstructure:"rate_limit"`
+	// TermDedupeTTL 是同一主体+关键词的计数去重窗口。
+	TermDedupeTTL time.Duration   `mapstructure:"term_dedupe_ttl"`
+	Hot           SearchHotConfig `mapstructure:"hot"`
+}
+
+// SearchPageConfig 是搜索列表的参数。
+type SearchPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// SearchRateLimitConfig 是搜索 IP 限流的参数。
+type SearchRateLimitConfig struct {
+	Window  time.Duration `mapstructure:"window"`
+	IPLimit int           `mapstructure:"ip_limit"`
+}
+
+// SearchHotConfig 是热搜词统计与物化的参数。
+type SearchHotConfig struct {
+	Page        SearchHotPageConfig  `mapstructure:"page"`
+	Read        SearchHotReadConfig  `mapstructure:"read"`
+	Materialize HotMaterializeConfig `mapstructure:"materialize"`
+	RankTTL     time.Duration        `mapstructure:"rank_ttl"`
+	Window      time.Duration        `mapstructure:"window"`
+	Retention   time.Duration        `mapstructure:"retention"`
+}
+
+// SearchHotPageConfig 是热搜词列表的参数。
+type SearchHotPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// SearchHotReadConfig 是热搜词单次读取的参数。
+type SearchHotReadConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// DiscoverConfig 是推荐 Feed 模块的参数。
+type DiscoverConfig struct {
+	Page         DiscoverPageConfig   `mapstructure:"page"`
+	Read         DiscoverReadConfig   `mapstructure:"read"`
+	Materialize  HotMaterializeConfig `mapstructure:"materialize"`
+	RankTTL      time.Duration        `mapstructure:"rank_ttl"`
+	Window       time.Duration        `mapstructure:"window"`
+	MaxPerAuthor int                  `mapstructure:"max_per_author"`
+}
+
+// DiscoverPageConfig 是推荐 Feed 列表的参数。
+type DiscoverPageConfig struct {
+	DefaultLimit int `mapstructure:"default_limit"`
+	MaxLimit     int `mapstructure:"max_limit"`
+}
+
+// DiscoverReadConfig 是推荐 Feed 单次读取的参数。
+type DiscoverReadConfig struct {
+	Timeout time.Duration `mapstructure:"timeout"`
 }
 
 // RelayConfig 是 outbox 投递器的参数。
@@ -471,6 +683,46 @@ func (c *Config) Validate() error {
 		add("post.page.max_limit 不能超过 %d，当前为 %d", MaxPostPageLimit, c.Post.Page.MaxLimit)
 	}
 
+	// 媒体参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if strings.TrimSpace(c.Media.Root) == "" {
+		add("media.root 不能为空")
+	}
+	if c.Media.MaxFileBytes <= 0 || c.Media.MaxFileBytes > MaxMediaFileBytes {
+		add("media.max_file_bytes 必须在 1-%d 之间，当前为 %d", MaxMediaFileBytes, c.Media.MaxFileBytes)
+	}
+	if c.Media.MaxImagesPerPost < 1 || c.Media.MaxImagesPerPost > MaxMediaImagesPerPost {
+		add("media.max_images_per_post 必须在 1-%d 之间，当前为 %d", MaxMediaImagesPerPost, c.Media.MaxImagesPerPost)
+	}
+	if c.Media.MaxSourcePixels <= 0 || c.Media.MaxSourcePixels > MaxMediaSourcePixels {
+		add("media.max_source_pixels 必须在 1-%d 之间，当前为 %d", MaxMediaSourcePixels, c.Media.MaxSourcePixels)
+	}
+	if c.Media.MaxSourceDimension <= 0 || c.Media.MaxSourceDimension > MaxMediaSourceDimension {
+		add("media.max_source_dimension 必须在 1-%d 之间，当前为 %d", MaxMediaSourceDimension, c.Media.MaxSourceDimension)
+	}
+	if c.Media.MaxEdge <= 0 || c.Media.MaxEdge > MaxMediaEdge {
+		add("media.max_edge 必须在 1-%d 之间，当前为 %d", MaxMediaEdge, c.Media.MaxEdge)
+	}
+	if c.Media.JPEGQuality < 1 || c.Media.JPEGQuality > 100 {
+		add("media.jpeg_quality 必须在 1-100 之间，当前为 %d", c.Media.JPEGQuality)
+	}
+	if c.Media.DecodeConcurrency < 1 || c.Media.DecodeConcurrency > MaxMediaDecodeConcurrency {
+		add("media.decode_concurrency 必须在 1-%d 之间，当前为 %d", MaxMediaDecodeConcurrency, c.Media.DecodeConcurrency)
+	}
+	validatePositive(add, "media.draft_ttl", c.Media.DraftTTL)
+	validatePositive(add, "media.upload_timeout", c.Media.UploadTimeout)
+	if c.Media.UploadTimeout > 5*time.Minute {
+		add("media.upload_timeout 不能超过 5m，当前为 %s", c.Media.UploadTimeout)
+	}
+	if c.Media.Upload.Window < time.Second {
+		add("media.upload.window 至少为 1s，当前为 %s", c.Media.Upload.Window)
+	}
+	validatePositiveInt(add, "media.upload.ip_limit", c.Media.Upload.IPLimit)
+	validatePositiveInt(add, "media.upload.user_limit", c.Media.Upload.UserLimit)
+	validatePositive(add, "media.cleanup.interval", c.Media.Cleanup.Interval)
+	if c.Media.Cleanup.BatchSize < 1 || c.Media.Cleanup.BatchSize > 1000 {
+		add("media.cleanup.batch_size 必须在 1-1000 之间，当前为 %d", c.Media.Cleanup.BatchSize)
+	}
+
 	// 互动参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
 	if c.Interaction.MaxBodyBytes <= 0 {
 		add("interaction.max_body_bytes 必须为正整数，当前为 %d", c.Interaction.MaxBodyBytes)
@@ -485,6 +737,19 @@ func (c *Config) Validate() error {
 	if c.Interaction.Page.MaxLimit > MaxInteractionPageLimit {
 		add("interaction.page.max_limit 不能超过 %d，当前为 %d",
 			MaxInteractionPageLimit, c.Interaction.Page.MaxLimit)
+	}
+
+	// 关系扩展参数不是密钥，迁移命令同样会校验；默认值合法，不影响迁移。
+	if c.Relation.Page.DefaultLimit < 1 {
+		add("relation.page.default_limit 至少为 1，当前为 %d", c.Relation.Page.DefaultLimit)
+	}
+	if c.Relation.Page.MaxLimit < c.Relation.Page.DefaultLimit {
+		add("relation.page.max_limit 不能小于 relation.page.default_limit（%d），当前为 %d",
+			c.Relation.Page.DefaultLimit, c.Relation.Page.MaxLimit)
+	}
+	if c.Relation.Page.MaxLimit > MaxRelationPageLimit {
+		add("relation.page.max_limit 不能超过 %d，当前为 %d",
+			MaxRelationPageLimit, c.Relation.Page.MaxLimit)
 	}
 
 	// 热榜参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
@@ -521,6 +786,108 @@ func (c *Config) Validate() error {
 			c.Hot.Materialize.Interval, c.Hot.RankTTL)
 	}
 	validateHotScore(add, c.Hot.Score)
+
+	// 搜索与发现参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
+	if c.Search.Page.DefaultLimit < 1 {
+		add("search.page.default_limit 至少为 1，当前为 %d", c.Search.Page.DefaultLimit)
+	}
+	if c.Search.Page.MaxLimit < c.Search.Page.DefaultLimit {
+		add("search.page.max_limit 不能小于 search.page.default_limit（%d），当前为 %d",
+			c.Search.Page.DefaultLimit, c.Search.Page.MaxLimit)
+	}
+	if c.Search.Page.MaxLimit > MaxSearchPageLimit {
+		add("search.page.max_limit 不能超过 %d，当前为 %d",
+			MaxSearchPageLimit, c.Search.Page.MaxLimit)
+	}
+	validatePositive(add, "search.read_timeout", c.Search.ReadTimeout)
+	if c.Search.RateLimit.Window < time.Second {
+		add("search.rate_limit.window 至少为 1s，当前为 %s", c.Search.RateLimit.Window)
+	}
+	validatePositiveInt(add, "search.rate_limit.ip_limit", c.Search.RateLimit.IPLimit)
+	validatePositive(add, "search.term_dedupe_ttl", c.Search.TermDedupeTTL)
+	if c.Search.Hot.Page.DefaultLimit < 1 {
+		add("search.hot.page.default_limit 至少为 1，当前为 %d", c.Search.Hot.Page.DefaultLimit)
+	}
+	if c.Search.Hot.Page.MaxLimit < c.Search.Hot.Page.DefaultLimit {
+		add("search.hot.page.max_limit 不能小于 search.hot.page.default_limit（%d），当前为 %d",
+			c.Search.Hot.Page.DefaultLimit, c.Search.Hot.Page.MaxLimit)
+	}
+	if c.Search.Hot.Page.MaxLimit > MaxHotSearchPageLimit {
+		add("search.hot.page.max_limit 不能超过 %d，当前为 %d",
+			MaxHotSearchPageLimit, c.Search.Hot.Page.MaxLimit)
+	}
+	validatePositive(add, "search.hot.read.timeout", c.Search.Hot.Read.Timeout)
+	if c.Search.Hot.Materialize.Interval < time.Second {
+		add("search.hot.materialize.interval 至少为 1s，当前为 %s", c.Search.Hot.Materialize.Interval)
+	}
+	validatePositive(add, "search.hot.materialize.timeout", c.Search.Hot.Materialize.Timeout)
+	validatePositive(add, "search.hot.materialize.lock_ttl", c.Search.Hot.Materialize.LockTTL)
+	validatePositive(add, "search.hot.rank_ttl", c.Search.Hot.RankTTL)
+	if c.Search.Hot.Read.Timeout > 0 && c.Search.Hot.Materialize.Timeout > 0 &&
+		c.Search.Hot.Read.Timeout <= c.Search.Hot.Materialize.Timeout {
+		add("search.hot.read.timeout 必须大于 search.hot.materialize.timeout（%s），当前为 %s",
+			c.Search.Hot.Materialize.Timeout, c.Search.Hot.Read.Timeout)
+	}
+	if c.Search.Hot.Materialize.Timeout > 0 && c.Search.Hot.Materialize.LockTTL > 0 &&
+		c.Search.Hot.Materialize.LockTTL < c.Search.Hot.Materialize.Timeout {
+		add("search.hot.materialize.lock_ttl 不能小于 search.hot.materialize.timeout（%s），当前为 %s",
+			c.Search.Hot.Materialize.Timeout, c.Search.Hot.Materialize.LockTTL)
+	}
+	if c.Search.Hot.Materialize.Interval > 0 && c.Search.Hot.RankTTL > 0 &&
+		c.Search.Hot.RankTTL <= c.Search.Hot.Materialize.Interval {
+		add("search.hot.rank_ttl 必须大于 search.hot.materialize.interval（%s），当前为 %s",
+			c.Search.Hot.Materialize.Interval, c.Search.Hot.RankTTL)
+	}
+	if c.Search.Hot.Window <= 0 || c.Search.Hot.Window%time.Hour != 0 {
+		add("search.hot.window 必须为整小时且大于 0，当前为 %s", c.Search.Hot.Window)
+	}
+	if c.Search.Hot.Window < time.Hour {
+		add("search.hot.window 至少为 1h，当前为 %s", c.Search.Hot.Window)
+	}
+	if c.Search.Hot.Retention < c.Search.Hot.Window {
+		add("search.hot.retention 不能小于 search.hot.window（%s），当前为 %s",
+			c.Search.Hot.Window, c.Search.Hot.Retention)
+	}
+
+	if c.Discover.Page.DefaultLimit < 1 {
+		add("discover.page.default_limit 至少为 1，当前为 %d", c.Discover.Page.DefaultLimit)
+	}
+	if c.Discover.Page.MaxLimit < c.Discover.Page.DefaultLimit {
+		add("discover.page.max_limit 不能小于 discover.page.default_limit（%d），当前为 %d",
+			c.Discover.Page.DefaultLimit, c.Discover.Page.MaxLimit)
+	}
+	if c.Discover.Page.MaxLimit > MaxDiscoverPageLimit {
+		add("discover.page.max_limit 不能超过 %d，当前为 %d",
+			MaxDiscoverPageLimit, c.Discover.Page.MaxLimit)
+	}
+	validatePositive(add, "discover.read.timeout", c.Discover.Read.Timeout)
+	if c.Discover.Materialize.Interval < time.Second {
+		add("discover.materialize.interval 至少为 1s，当前为 %s", c.Discover.Materialize.Interval)
+	}
+	validatePositive(add, "discover.materialize.timeout", c.Discover.Materialize.Timeout)
+	validatePositive(add, "discover.materialize.lock_ttl", c.Discover.Materialize.LockTTL)
+	validatePositive(add, "discover.rank_ttl", c.Discover.RankTTL)
+	if c.Discover.Read.Timeout > 0 && c.Discover.Materialize.Timeout > 0 &&
+		c.Discover.Read.Timeout <= c.Discover.Materialize.Timeout {
+		add("discover.read.timeout 必须大于 discover.materialize.timeout（%s），当前为 %s",
+			c.Discover.Materialize.Timeout, c.Discover.Read.Timeout)
+	}
+	if c.Discover.Materialize.Timeout > 0 && c.Discover.Materialize.LockTTL > 0 &&
+		c.Discover.Materialize.LockTTL < c.Discover.Materialize.Timeout {
+		add("discover.materialize.lock_ttl 不能小于 discover.materialize.timeout（%s），当前为 %s",
+			c.Discover.Materialize.Timeout, c.Discover.Materialize.LockTTL)
+	}
+	if c.Discover.Materialize.Interval > 0 && c.Discover.RankTTL > 0 &&
+		c.Discover.RankTTL <= c.Discover.Materialize.Interval {
+		add("discover.rank_ttl 必须大于 discover.materialize.interval（%s），当前为 %s",
+			c.Discover.Materialize.Interval, c.Discover.RankTTL)
+	}
+	if c.Discover.Window < time.Hour || c.Discover.Window > 720*time.Hour {
+		add("discover.window 必须在 1h-720h 之间，当前为 %s", c.Discover.Window)
+	}
+	if c.Discover.MaxPerAuthor < 1 || c.Discover.MaxPerAuthor > 10 {
+		add("discover.max_per_author 必须在 1-10 之间，当前为 %d", c.Discover.MaxPerAuthor)
+	}
 
 	// relay 与通知参数不是密钥，迁移命令同样校验；默认值合法，不影响迁移。
 	if c.Relay.PollInterval < MinPollInterval {
@@ -702,8 +1069,126 @@ func (c *Config) ValidateAuth() error {
 	validatePositiveInt(add, "auth.rate_limit.register_ip_limit", c.Auth.RateLimit.RegisterIPLimit)
 	validatePositiveInt(add, "auth.rate_limit.login_ip_limit", c.Auth.RateLimit.LoginIPLimit)
 	validatePositiveInt(add, "auth.rate_limit.login_username_limit", c.Auth.RateLimit.LoginUsernameLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_request_ip_limit", c.Auth.RateLimit.CodeRequestIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_request_email_limit", c.Auth.RateLimit.CodeRequestEmailLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_verify_ip_limit", c.Auth.RateLimit.CodeVerifyIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.code_verify_email_limit", c.Auth.RateLimit.CodeVerifyEmailLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_start_ip_limit", c.Auth.RateLimit.OAuthStartIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_callback_ip_limit", c.Auth.RateLimit.OAuthCallbackIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.oauth_exchange_ip_limit", c.Auth.RateLimit.OAuthExchangeIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_create_ip_limit", c.Auth.RateLimit.QRCreateIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_poll_ip_limit", c.Auth.RateLimit.QRPollIPLimit)
+	validatePositiveInt(add, "auth.rate_limit.qr_confirm_ip_limit", c.Auth.RateLimit.QRConfirmIPLimit)
 
+	oauthEnabled := c.Auth.OAuth.GitHub.Enabled || c.Auth.OAuth.Google.Enabled
+	if c.Auth.QR.Enabled || oauthEnabled {
+		validatePublicURL(add, "auth.web_base_url", c.Auth.WebBaseURL, c.IsProduction())
+		validatePublicURL(add, "auth.public_api_base_url", c.Auth.PublicAPIBaseURL, c.IsProduction())
+	}
+	if c.Auth.QR.Enabled && c.Auth.QR.TTL < 30*time.Second {
+		add("auth.qr.ttl 至少为 30s，当前为 %s", c.Auth.QR.TTL)
+	}
+	if oauthEnabled {
+		if !c.Auth.Email.Enabled {
+			add("启用 OAuth 提供方时必须启用 auth.email")
+		}
+		validatePositive(add, "auth.oauth.state_ttl", c.Auth.OAuth.StateTTL)
+		validatePositive(add, "auth.oauth.exchange_ttl", c.Auth.OAuth.ExchangeTTL)
+		validatePositive(add, "auth.oauth.timeout", c.Auth.OAuth.Timeout)
+	}
+	validateProvider := func(name string, p ProviderConfig) {
+		if !p.Enabled {
+			return
+		}
+		if strings.TrimSpace(p.ClientID) == "" {
+			add("auth.oauth.%s.client_id 不能为空", name)
+		}
+		if strings.TrimSpace(p.ClientSecret) == "" {
+			add("auth.oauth.%s.client_secret 不能为空", name)
+		}
+	}
+	validateProvider("github", c.Auth.OAuth.GitHub)
+	validateProvider("google", c.Auth.OAuth.Google)
+
+	if c.Auth.Email.Enabled {
+		if len(c.Auth.Email.Secret) < MinJWTSecretBytes {
+			add("auth.email.secret 至少需要 %d 字节，当前为 %d 字节", MinJWTSecretBytes, len(c.Auth.Email.Secret))
+		}
+		if c.Auth.Email.CodeTTL <= 0 {
+			add("auth.email.code_ttl 必须大于 0，当前为 %s", c.Auth.Email.CodeTTL)
+		}
+		if c.Auth.Email.ResendInterval <= 0 {
+			add("auth.email.resend_interval 必须大于 0，当前为 %s", c.Auth.Email.ResendInterval)
+		}
+		if c.Auth.Email.CodeTTL > 0 && c.Auth.Email.ResendInterval > 0 && c.Auth.Email.CodeTTL <= c.Auth.Email.ResendInterval {
+			add("auth.email.code_ttl 必须大于 auth.email.resend_interval")
+		}
+		if strings.TrimSpace(c.Auth.Email.SMTP.Host) == "" {
+			add("auth.email.smtp.host 不能为空")
+		}
+		if c.Auth.Email.SMTP.Port < 1 || c.Auth.Email.SMTP.Port > 65535 {
+			add("auth.email.smtp.port 必须在 1-65535 之间，当前为 %d", c.Auth.Email.SMTP.Port)
+		}
+		if _, err := mail.ParseAddress(c.Auth.Email.SMTP.From); err != nil {
+			add("auth.email.smtp.from 不是合法邮箱地址: %v", err)
+		}
+		switch c.Auth.Email.SMTP.TLSMode {
+		case "starttls", "tls":
+		case "none":
+			if c.IsProduction() {
+				add("生产环境禁止 auth.email.smtp.tls_mode=none")
+			}
+		default:
+			add("auth.email.smtp.tls_mode 必须是 starttls、tls 或 none，当前为 %q", c.Auth.Email.SMTP.TLSMode)
+		}
+		validatePositive(add, "auth.email.smtp.timeout", c.Auth.Email.SMTP.Timeout)
+		validatePositive(add, "auth.email.worker.interval", c.Auth.Email.Worker.Interval)
+		if c.Auth.Email.Worker.BatchSize < 1 || c.Auth.Email.Worker.BatchSize > 100 {
+			add("auth.email.worker.batch_size 必须在 1-100 之间，当前为 %d", c.Auth.Email.Worker.BatchSize)
+		}
+		validatePositive(add, "auth.email.worker.retry_backoff", c.Auth.Email.Worker.RetryBackoff)
+		validatePositive(add, "auth.email.worker.max_retry_backoff", c.Auth.Email.Worker.MaxRetryBackoff)
+		if c.Auth.Email.Worker.MaxRetryBackoff < c.Auth.Email.Worker.RetryBackoff {
+			add("auth.email.worker.max_retry_backoff 不能小于 auth.email.worker.retry_backoff")
+		}
+		validatePositive(add, "auth.email.worker.retention", c.Auth.Email.Worker.Retention)
+	}
+	validatePositive(add, "account.deletion.interval", c.Account.Deletion.Interval)
+	if c.Account.Deletion.BatchSize < 1 || c.Account.Deletion.BatchSize > 1000 {
+		add("account.deletion.batch_size 必须在 1-1000 之间，当前为 %d", c.Account.Deletion.BatchSize)
+	}
 	return errors.Join(errs...)
+}
+
+// validatePublicURL 校验公开地址必须是带主机名的绝对 HTTP(S) 地址，不含查询串与 fragment。
+func validatePublicURL(add func(string, ...any), name, raw string, production bool) {
+	if strings.TrimSpace(raw) == "" {
+		add("%s 不能为空", name)
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		add("%s 解析失败: %v", name, err)
+		return
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		add("%s 必须是 http 或 https 绝对地址", name)
+		return
+	}
+	if u.Hostname() == "" {
+		add("%s 缺少主机名", name)
+		return
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		add("%s 不能包含查询串或 fragment", name)
+	}
+	if production && u.Scheme != "https" {
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			add("%s 在生产环境必须使用 https", name)
+		}
+	}
 }
 
 func validatePositiveInt(add func(string, ...any), name string, value int) {
@@ -761,14 +1246,75 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.rate_limit.register_ip_limit", 5)
 	v.SetDefault("auth.rate_limit.login_ip_limit", 30)
 	v.SetDefault("auth.rate_limit.login_username_limit", 10)
+	v.SetDefault("auth.rate_limit.code_request_ip_limit", 10)
+	v.SetDefault("auth.rate_limit.code_request_email_limit", 3)
+	v.SetDefault("auth.rate_limit.code_verify_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.code_verify_email_limit", 10)
+	v.SetDefault("auth.rate_limit.oauth_start_ip_limit", 30)
+	v.SetDefault("auth.rate_limit.oauth_callback_ip_limit", 60)
+	v.SetDefault("auth.rate_limit.oauth_exchange_ip_limit", 60)
+	v.SetDefault("auth.rate_limit.qr_create_ip_limit", 10)
+	v.SetDefault("auth.rate_limit.qr_poll_ip_limit", 120)
+	v.SetDefault("auth.rate_limit.qr_confirm_ip_limit", 60)
+	v.SetDefault("auth.web_base_url", "http://localhost:3000")
+	v.SetDefault("auth.public_api_base_url", "http://localhost:8080")
+	v.SetDefault("auth.email.enabled", false)
+	v.SetDefault("auth.email.secret", "")
+	v.SetDefault("auth.email.code_ttl", 10*time.Minute)
+	v.SetDefault("auth.email.resend_interval", time.Minute)
+	v.SetDefault("auth.email.smtp.host", "127.0.0.1")
+	v.SetDefault("auth.email.smtp.port", 1025)
+	v.SetDefault("auth.email.smtp.username", "")
+	v.SetDefault("auth.email.smtp.password", "")
+	v.SetDefault("auth.email.smtp.from", "no-reply@gopulse.local")
+	v.SetDefault("auth.email.smtp.tls_mode", "starttls")
+	v.SetDefault("auth.email.smtp.timeout", 5*time.Second)
+	v.SetDefault("auth.email.worker.interval", time.Second)
+	v.SetDefault("auth.email.worker.batch_size", 20)
+	v.SetDefault("auth.email.worker.retry_backoff", 5*time.Second)
+	v.SetDefault("auth.email.worker.max_retry_backoff", 5*time.Minute)
+	v.SetDefault("auth.email.worker.retention", 24*time.Hour)
+	v.SetDefault("auth.oauth.state_ttl", 10*time.Minute)
+	v.SetDefault("auth.oauth.exchange_ttl", time.Minute)
+	v.SetDefault("auth.oauth.timeout", 5*time.Second)
+	v.SetDefault("auth.oauth.github.enabled", false)
+	v.SetDefault("auth.oauth.github.client_id", "")
+	v.SetDefault("auth.oauth.github.client_secret", "")
+	v.SetDefault("auth.oauth.google.enabled", false)
+	v.SetDefault("auth.oauth.google.client_id", "")
+	v.SetDefault("auth.oauth.google.client_secret", "")
+	v.SetDefault("auth.qr.enabled", true)
+	v.SetDefault("auth.qr.ttl", 2*time.Minute)
+
+	v.SetDefault("account.deletion.interval", 5*time.Second)
+	v.SetDefault("account.deletion.batch_size", 50)
 
 	v.SetDefault("post.max_body_bytes", 32768)
 	v.SetDefault("post.page.default_limit", 20)
 	v.SetDefault("post.page.max_limit", 50)
 
+	v.SetDefault("media.root", "data/media")
+	v.SetDefault("media.max_file_bytes", 5<<20)
+	v.SetDefault("media.max_images_per_post", 9)
+	v.SetDefault("media.max_source_pixels", 25_000_000)
+	v.SetDefault("media.max_source_dimension", 8192)
+	v.SetDefault("media.max_edge", 2048)
+	v.SetDefault("media.jpeg_quality", 85)
+	v.SetDefault("media.decode_concurrency", 2)
+	v.SetDefault("media.draft_ttl", 24*time.Hour)
+	v.SetDefault("media.upload_timeout", 60*time.Second)
+	v.SetDefault("media.upload.window", time.Minute)
+	v.SetDefault("media.upload.ip_limit", 30)
+	v.SetDefault("media.upload.user_limit", 30)
+	v.SetDefault("media.cleanup.interval", 10*time.Minute)
+	v.SetDefault("media.cleanup.batch_size", 100)
+
 	v.SetDefault("interaction.max_body_bytes", 16384)
 	v.SetDefault("interaction.page.default_limit", 20)
 	v.SetDefault("interaction.page.max_limit", 50)
+
+	v.SetDefault("relation.page.default_limit", 20)
+	v.SetDefault("relation.page.max_limit", 50)
 
 	v.SetDefault("hot.page.default_limit", 20)
 	v.SetDefault("hot.page.max_limit", 50)
@@ -782,6 +1328,32 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("hot.score.collect_weight", 2.0)
 	v.SetDefault("hot.score.smoothing_hours", 2.0)
 	v.SetDefault("hot.score.exponent", 1.2)
+
+	v.SetDefault("search.read_timeout", 5*time.Second)
+	v.SetDefault("search.page.default_limit", 20)
+	v.SetDefault("search.page.max_limit", 50)
+	v.SetDefault("search.rate_limit.window", time.Minute)
+	v.SetDefault("search.rate_limit.ip_limit", 60)
+	v.SetDefault("search.term_dedupe_ttl", 10*time.Minute)
+	v.SetDefault("search.hot.page.default_limit", 10)
+	v.SetDefault("search.hot.page.max_limit", 20)
+	v.SetDefault("search.hot.read.timeout", 10*time.Second)
+	v.SetDefault("search.hot.materialize.interval", 5*time.Minute)
+	v.SetDefault("search.hot.materialize.timeout", 5*time.Second)
+	v.SetDefault("search.hot.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("search.hot.rank_ttl", 30*time.Minute)
+	v.SetDefault("search.hot.window", 24*time.Hour)
+	v.SetDefault("search.hot.retention", 168*time.Hour)
+
+	v.SetDefault("discover.page.default_limit", 20)
+	v.SetDefault("discover.page.max_limit", 50)
+	v.SetDefault("discover.read.timeout", 10*time.Second)
+	v.SetDefault("discover.materialize.interval", 5*time.Minute)
+	v.SetDefault("discover.materialize.timeout", 5*time.Second)
+	v.SetDefault("discover.materialize.lock_ttl", 10*time.Second)
+	v.SetDefault("discover.rank_ttl", 30*time.Minute)
+	v.SetDefault("discover.window", 72*time.Hour)
+	v.SetDefault("discover.max_per_author", 2)
 
 	v.SetDefault("relay.poll_interval", time.Second)
 	v.SetDefault("relay.max_backoff", 30*time.Second)

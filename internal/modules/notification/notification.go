@@ -1,6 +1,7 @@
 // Package notification 实现通知的异步入库与查询接口。
 //
-// follow_created、like_created 与 comment_created 事件由消费者按事件 ID 幂等写入 notifications；
+// follow_created、like_created、comment_created、comment_reply_created 与 comment_like_created
+// 事件由消费者按事件 ID 幂等写入 notifications；
 // HTTP 接口只读取当前用户的通知，已读状态只由接口修改。
 package notification
 
@@ -20,6 +21,10 @@ const (
 	TypeComment Type = 2
 	// TypeFollow 表示关注通知，由 follow_created 事件产生。
 	TypeFollow Type = 3
+	// TypeReply 表示回复评论通知，由 comment_reply_created 事件产生。
+	TypeReply Type = 4
+	// TypeCommentLike 表示评论点赞通知，由 comment_like_created 事件产生。
+	TypeCommentLike Type = 5
 )
 
 // Notification 是一条通知明细。
@@ -33,6 +38,8 @@ type Notification struct {
 	PostID int64
 	// CommentID 为 0 表示没有关联评论。
 	CommentID int64
+	// RootID 为关联评论所属一级评论 ID；0 表示无或本身为一级评论。
+	RootID    int64
 	IsRead    bool
 	CreatedAt time.Time
 }

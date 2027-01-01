@@ -79,6 +79,8 @@ func newTestUser(t *testing.T, db *sql.DB) int64 {
 	t.Cleanup(func() {
 		_, _ = db.Exec("DELETE FROM post_likes WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM post_collects WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE user_id = ?", id)
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE user_id = ?)", id)
 		_, _ = db.Exec("DELETE FROM comments WHERE user_id = ?", id)
 		_, _ = db.Exec("DELETE FROM users WHERE id = ?", id)
 	})
@@ -102,6 +104,7 @@ func newTestPost(t *testing.T, db *sql.DB, authorID int64, status uint8) int64 {
 	t.Cleanup(func() {
 		_, _ = db.Exec("DELETE FROM post_likes WHERE post_id = ?", id.Int64())
 		_, _ = db.Exec("DELETE FROM post_collects WHERE post_id = ?", id.Int64())
+		_, _ = db.Exec("DELETE FROM comment_likes WHERE comment_id IN (SELECT id FROM comments WHERE post_id = ?)", id.Int64())
 		_, _ = db.Exec("DELETE FROM comments WHERE post_id = ?", id.Int64())
 		_, _ = db.Exec("DELETE FROM posts WHERE id = ?", id.Int64())
 	})
@@ -510,12 +513,14 @@ func TestRepositoryCreateCommentWritesRowCountAndEvent(t *testing.T) {
 	}
 	cleanupEvent(t, db, ev.ID)
 
-	count, err := repo.CreateComment(context.Background(), comment, ev)
+	outcome, err := repo.CreateComment(context.Background(), CreateCommentParams{
+		Comment: comment, Event: ev, ActorVersion: 0, PostAuthorID: authorID,
+	})
 	if err != nil {
 		t.Fatalf("发表评论失败: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("comment_count = %d, want 1", count)
+	if outcome.CommentCount != 1 {
+		t.Errorf("comment_count = %d, want 1", outcome.CommentCount)
 	}
 
 	var (
@@ -584,7 +589,9 @@ func TestRepositoryCreateCommentRollsBackWhenOutboxFails(t *testing.T) {
 		CreatedAt: comment.CreatedAt,
 	}
 
-	if _, err := repo.CreateComment(context.Background(), comment, ev); err == nil {
+	if _, err := repo.CreateComment(context.Background(), CreateCommentParams{
+		Comment: comment, Event: ev, ActorVersion: 0, PostAuthorID: authorID,
+	}); err == nil {
 		t.Fatal("outbox 写入失败应返回错误")
 	}
 	if n := countRows(t, db, "SELECT COUNT(*) FROM comments WHERE id = ?", comment.ID); n != 0 {

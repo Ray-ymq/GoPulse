@@ -26,6 +26,10 @@ const (
 	TypeCommentCreated Type = "comment_created"
 	// TypeFollowCreated 表示新增关注关系，仅在首次关注时写入。
 	TypeFollowCreated Type = "follow_created"
+	// TypeCommentReplyCreated 表示回复了另一位用户的评论。
+	TypeCommentReplyCreated Type = "comment_reply_created"
+	// TypeCommentLikeCreated 表示对另一位用户的评论新增点赞，重复点赞与取消点赞都不写入。
+	TypeCommentLikeCreated Type = "comment_like_created"
 )
 
 // Event 是待写入 outbox_events 的一条事件。
@@ -68,6 +72,29 @@ type CommentCreated struct {
 	ReceiverID string `json:"receiver_id"`
 }
 
+// CommentReplyCreated 是 comment_reply_created 事件的 payload。
+// CommentID 是新回复 ID，RootID 是所属一级评论 ID，ParentID 是直接父评论 ID，
+// ReceiverID 是直接父评论作者。
+type CommentReplyCreated struct {
+	PostID     string `json:"post_id"`
+	CommentID  string `json:"comment_id"`
+	RootID     string `json:"root_id"`
+	ParentID   string `json:"parent_id"`
+	ActorID    string `json:"actor_id"`
+	ReceiverID string `json:"receiver_id"`
+}
+
+// CommentLikeCreated 是 comment_like_created 事件的 payload。
+// CommentID 是被点赞评论 ID，RootID 为一级评论时是 "0"，否则是所属一级评论 ID，
+// ReceiverID 是被点赞评论作者。
+type CommentLikeCreated struct {
+	PostID     string `json:"post_id"`
+	CommentID  string `json:"comment_id"`
+	RootID     string `json:"root_id"`
+	ActorID    string `json:"actor_id"`
+	ReceiverID string `json:"receiver_id"`
+}
+
 // NewPostCreated 构造 post_created 的 payload。
 // publishedAtMS 必须等于帖子 created_at 的毫秒值，即帖子 ID 的毫秒时间。
 func NewPostCreated(postID, actorID, publishedAtMS int64) PostCreated {
@@ -100,6 +127,29 @@ func NewCommentCreated(postID, commentID, actorID, receiverID int64) CommentCrea
 	return CommentCreated{
 		PostID:     FormatID(postID),
 		CommentID:  FormatID(commentID),
+		ActorID:    FormatID(actorID),
+		ReceiverID: FormatID(receiverID),
+	}
+}
+
+// NewCommentReplyCreated 构造 comment_reply_created 的 payload。
+func NewCommentReplyCreated(postID, commentID, rootID, parentID, actorID, receiverID int64) CommentReplyCreated {
+	return CommentReplyCreated{
+		PostID:     FormatID(postID),
+		CommentID:  FormatID(commentID),
+		RootID:     FormatID(rootID),
+		ParentID:   FormatID(parentID),
+		ActorID:    FormatID(actorID),
+		ReceiverID: FormatID(receiverID),
+	}
+}
+
+// NewCommentLikeCreated 构造 comment_like_created 的 payload。
+func NewCommentLikeCreated(postID, commentID, rootID, actorID, receiverID int64) CommentLikeCreated {
+	return CommentLikeCreated{
+		PostID:     FormatID(postID),
+		CommentID:  FormatID(commentID),
+		RootID:     FormatID(rootID),
 		ActorID:    FormatID(actorID),
 		ReceiverID: FormatID(receiverID),
 	}

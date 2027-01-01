@@ -23,7 +23,7 @@ func testSigner() *Signer {
 
 func TestIssueAndVerify(t *testing.T) {
 	signer := testSigner()
-	token, err := signer.Issue(42)
+	token, err := signer.Issue(42, 7)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -34,6 +34,9 @@ func TestIssueAndVerify(t *testing.T) {
 	}
 	if identity.UserID != 42 {
 		t.Errorf("UserID = %d, want 42", identity.UserID)
+	}
+	if identity.AuthVersion != 7 {
+		t.Errorf("AuthVersion = %d, want 7", identity.AuthVersion)
 	}
 	if identity.JTI != token.JTI {
 		t.Errorf("JTI = %q, want %q", identity.JTI, token.JTI)
@@ -50,7 +53,7 @@ func TestIssueGeneratesUniqueJTI(t *testing.T) {
 	signer := testSigner()
 	seen := make(map[string]struct{}, 64)
 	for i := 0; i < 64; i++ {
-		token, err := signer.Issue(1)
+		token, err := signer.Issue(1, 7)
 		if err != nil {
 			t.Fatalf("签发失败: %v", err)
 		}
@@ -66,7 +69,7 @@ func TestIssueGeneratesUniqueJTI(t *testing.T) {
 
 func TestVerifyRejectsInvalidTokens(t *testing.T) {
 	signer := testSigner()
-	valid, err := signer.Issue(7)
+	valid, err := signer.Issue(7, 7)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -106,7 +109,7 @@ func TestVerifyRejectsExpiredToken(t *testing.T) {
 	now := time.Now()
 	signer.now = func() time.Time { return now }
 
-	token, err := signer.Issue(9)
+	token, err := signer.Issue(9, 7)
 	if err != nil {
 		t.Fatalf("签发失败: %v", err)
 	}
@@ -129,7 +132,7 @@ func TestIssueRejectsTooShortTTL(t *testing.T) {
 		JWTIssuer: "gopulse-test",
 		TokenTTL:  500 * time.Millisecond,
 	})
-	if _, err := signer.Issue(1); err == nil {
+	if _, err := signer.Issue(1, 7); err == nil {
 		t.Fatal("有效期不足 1 秒时不应签发成功")
 	}
 }
@@ -219,4 +222,13 @@ func tamperPayload(t *testing.T, token string, changes map[string]any) string {
 		t.Fatalf("序列化载荷失败: %v", err)
 	}
 	return parts[0] + "." + base64.RawURLEncoding.EncodeToString(updated) + "." + parts[2]
+}
+
+func TestVerifyRejectsMissingVersionClaim(t *testing.T) {
+	signer := testSigner()
+	claims := testClaims()
+	token := signWith(t, jwt.SigningMethodHS256, claims, []byte(strings.Repeat("k", config.MinJWTSecretBytes)))
+	if _, err := signer.Verify(token); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("缺少 ver 的 Token 应无效，实际为 %v", err)
+	}
 }

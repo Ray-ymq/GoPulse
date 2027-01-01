@@ -58,6 +58,53 @@ auth:
     register_ip_limit: 5    # 每个 IP 在窗口内可通过的注册请求数
     login_ip_limit: 30      # 每个 IP 在窗口内可通过的登录请求数
     login_username_limit: 10 # 每个用户名在窗口内可通过的登录请求数
+    code_request_ip_limit: 10
+    code_request_email_limit: 3
+    code_verify_ip_limit: 30
+    code_verify_email_limit: 10
+    oauth_start_ip_limit: 30
+    oauth_callback_ip_limit: 60
+    oauth_exchange_ip_limit: 60
+    qr_create_ip_limit: 10
+    qr_poll_ip_limit: 120
+    qr_confirm_ip_limit: 60
+  # 前端与后端公开地址，用于扫码链接和 OAuth 回调，不信任请求 Host。
+  web_base_url: http://localhost:3000
+  public_api_base_url: http://localhost:8080
+  email:
+    enabled: false            # 启用后需完整配置 secret 与 SMTP
+    secret: ""               # 至少 32 字节；建议 GOPULSE_AUTH_EMAIL_SECRET
+    code_ttl: 10m
+    resend_interval: 60s
+    smtp:
+      host: 127.0.0.1
+      port: 1025
+      username: ""
+      password: ""
+      from: no-reply@gopulse.local
+      tls_mode: starttls      # starttls / tls / none；生产环境禁止 none
+      timeout: 5s
+    worker:
+      interval: 1s
+      batch_size: 20
+      retry_backoff: 5s
+      max_retry_backoff: 5m
+      retention: 24h
+  oauth:
+    state_ttl: 10m
+    exchange_ttl: 60s
+    timeout: 5s
+    github:
+      enabled: false
+      client_id: ""
+      client_secret: ""        # 建议通过环境变量注入
+    google:
+      enabled: false
+      client_id: ""
+      client_secret: ""
+  qr:
+    enabled: true
+    ttl: 2m
 
 post:
   # 发帖请求体的字节上限（32 KiB），只用于 POST /api/v1/posts。
@@ -66,12 +113,36 @@ post:
     default_limit: 20       # 省略 limit 时返回的条数，至少为 1
     max_limit: 50           # 客户端可请求的最大条数，需不小于 default_limit 且不超过 100
 
+media:
+  root: data/media                 # 本地媒体目录；生产环境使用共享持久卷的绝对路径
+  max_file_bytes: 5242880          # 单张上传文件上限（5 MiB）
+  max_images_per_post: 9           # 每帖最多图片数，1-9
+  max_source_pixels: 25000000      # 原图像素上限
+  max_source_dimension: 8192       # 原图单边长度上限
+  max_edge: 2048                   # 处理后最长边，不放大
+  jpeg_quality: 85                 # JPEG 输出质量，1-100
+  decode_concurrency: 2            # 同时解码/编码的图片数，1-16
+  draft_ttl: 24h                   # 待关联图片保留时间
+  upload_timeout: 60s              # 上传处理上下文预算及连接读写截止时间，不超过 5m
+  upload:
+    window: 1m                     # 上传限流窗口，至少 1s
+    ip_limit: 30                   # 每个 IP 在窗口内的上传次数
+    user_limit: 30                 # 每个用户在窗口内的上传次数
+  cleanup:
+    interval: 10m                  # 图片清理 worker 周期
+    batch_size: 100                # 单批清理图片数及每轮目录扫描项数上限，1-1000
+
 interaction:
   # 发表评论请求体的字节上限（16 KiB），只用于 POST /api/v1/posts/{postId}/comments。
   # 1000 个全部用 JSON Unicode 转义的 emoji 约 12014 字节，16 KiB 可覆盖该正文。
   max_body_bytes: 16384
   page:
-    default_limit: 20       # 评论列表、我赞过与我收藏省略 limit 时的条数，至少为 1
+    default_limit: 20       # 评论列表、回复列表、我赞过与我收藏省略 limit 时的条数，至少为 1
+    max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
+
+relation:
+  page:
+    default_limit: 20       # 好友、分组、好友申请、拉黑与屏蔽列表省略 limit 时的条数，至少为 1
     max_limit: 50           # 单页上限，需不小于 default_limit 且不超过 100
 
 hot:
@@ -91,6 +162,43 @@ hot:
     collect_weight: 2       # 收藏权重，[0, 1e6] 内的有限数，三个权重至少一个大于 0
     smoothing_hours: 2      # 帖龄平滑项（小时），[1e-6, 1e6] 内的有限数
     exponent: 1.2           # 帖龄指数，(0, 10] 内的有限数
+
+search:
+  read_timeout: 5s              # 搜索查询（MySQL）单次总期限，必须大于 0
+  page:
+    default_limit: 20           # 省略 limit 时返回条数，至少为 1
+    max_limit: 50               # 单页上限，不小于 default_limit 且不超过 100
+  rate_limit:
+    window: 1m                  # 搜索 IP 限流窗口，至少为 1s
+    ip_limit: 60                # 每个 IP 在窗口内允许的搜索请求数
+  term_dedupe_ttl: 10m          # 同一主体+关键词的计数去重窗口，必须大于 0
+  hot:
+    page:
+      default_limit: 10         # 热搜词省略 limit 时返回条数，至少为 1
+      max_limit: 20             # 热搜词单页上限，不小于 default_limit 且不超过 50
+    read:
+      timeout: 10s              # 热搜词读取总期限，必须大于 materialize.timeout
+    materialize:
+      interval: 5m              # 热搜词定时物化周期，至少为 1s 且小于 rank_ttl
+      timeout: 5s               # 一次热搜词构建与发布期限，必须大于 0
+      lock_ttl: 10s             # 热搜词构建锁 TTL，不能小于 materialize.timeout
+    rank_ttl: 30m               # 热搜词榜单与就绪标记 TTL，必须大于 materialize.interval
+    window: 24h                 # 统计窗口，必须为整小时且至少 1h、不大于 retention
+    retention: 168h             # 小时桶保留时间，不小于 window
+
+discover:
+  page:
+    default_limit: 20           # 省略 limit 时返回条数，至少为 1
+    max_limit: 50               # 单页上限，不小于 default_limit 且不超过 100
+  read:
+    timeout: 10s                # 推荐 Feed 单次读取总期限，必须大于 materialize.timeout
+  materialize:
+    interval: 5m                # 推荐快照定时物化周期，至少为 1s 且小于 rank_ttl
+    timeout: 5s                 # 一次推荐快照构建与发布期限，必须大于 0
+    lock_ttl: 10s               # 推荐构建锁 TTL，不能小于 materialize.timeout
+  rank_ttl: 30m                 # 推荐榜单与就绪标记 TTL，必须大于 materialize.interval
+  window: 72h                   # 推荐候选时间窗口，必须在 1h～720h 内
+  max_per_author: 2             # 每个作者进入 Top500 的最大帖子数，1～10
 
 relay:
   poll_interval: 1s         # 空闲轮询间隔，也是失败退避起点，至少 100ms
@@ -126,3 +234,8 @@ feed:
     redis_timeout: 5s       # 每批 Redis 扇出脚本的超时
     retry_backoff: 1s       # 暂时错误退避起点，至少 100ms
     max_retry_backoff: 30s  # 退避上限，不小于起点
+
+account:
+  deletion:
+    interval: 5s
+    batch_size: 50

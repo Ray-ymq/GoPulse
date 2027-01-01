@@ -29,11 +29,14 @@ export function safeNext(value: string | null, fallback = '/feed'): string {
   }
   return value
 }
-export function contentError(text: string, max: number) {
+export function contentError(text: string, max: number, allowEmpty = false) {
+  const count = codepoints(text.trim())
   return text.includes('\0')
     ? '内容不能包含 NUL 字符。'
-    : codepoints(text.trim()) < 1 || codepoints(text.trim()) > max
-      ? `请输入 1～${max} 个 Unicode 码点。`
+    : (!allowEmpty && count < 1) || count > max
+      ? allowEmpty
+        ? `最多输入 ${max} 个 Unicode 码点。`
+        : `请输入 1～${max} 个 Unicode 码点。`
       : ''
 }
 export const unique = <T extends { id: string }>(items: T[]) => [
@@ -59,3 +62,9 @@ export const number = (value: number) =>
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value)
+
+export function scrollMainToTop() {
+  const main = document.getElementById('mainScroll')
+  if (main) main.scrollTop = 0
+  else window.scrollTo(0, 0)
+}

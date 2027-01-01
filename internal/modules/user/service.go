@@ -23,6 +23,7 @@ type AccountStore interface {
 	Create(ctx context.Context, u *User, passwordHash string) error
 	FindByUsername(ctx context.Context, username string) (*User, string, error)
 	FindByID(ctx context.Context, userID int64) (*User, error)
+	FindPublicByID(ctx context.Context, userID int64) (*PublicProfile, error)
 	UpdateProfile(ctx context.Context, userID int64, patch ProfilePatch) (*User, error)
 }
 
@@ -146,10 +147,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		return nil, ErrInvalidCredentials
 	}
 	if u.Status != StatusActive {
+		if u.Status == StatusDeleted {
+			return nil, ErrInvalidCredentials
+		}
 		return nil, ErrAccountDisabled
 	}
 
-	token, err := s.signer.Issue(u.ID)
+	token, err := s.signer.Issue(u.ID, u.AuthVersion)
 	if err != nil {
 		return nil, fmt.Errorf("签发 token: %w", err)
 	}
@@ -189,6 +193,22 @@ func (s *Service) Profile(ctx context.Context, userID int64) (*User, error) {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return u, nil
+}
+
+// PublicProfile 返回公开用户主页的资料与统计。
+// 已禁用账号与不存在账号统一返回 ErrNotFound，不对外暴露账号状态。
+func (s *Service) PublicProfile(ctx context.Context, userID int64) (*PublicProfile, error) {
+	p, err := s.repo.FindPublicByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if p.Status != StatusActive {
+		return nil, ErrNotFound
+	}
+	return p, nil
 }
 
 // UpdateProfile 校验并更新当前用户的资料字段，返回更新后的资料。

@@ -107,6 +107,26 @@ func (h *Handler) Me(c *gin.Context) {
 	response.OK(c, newProfile(u))
 }
 
+// Profile 处理 GET /api/v1/users/:userId，返回公开用户资料与统计。
+func (h *Handler) Profile(c *gin.Context) {
+	userID, err := parseUserID(c.Param("userId"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	p, err := h.svc.PublicProfile(c.Request.Context(), userID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			response.Fail(c, response.ErrNotFound.WithMessage("用户不存在"))
+			return
+		}
+		h.fail(c, err)
+		return
+	}
+	response.OK(c, newPublicProfile(p))
+}
+
 // UpdateMe 处理 PATCH /api/v1/users/me。
 func (h *Handler) UpdateMe(c *gin.Context) {
 	identity, ok := auth.IdentityFromContext(c.Request.Context())
